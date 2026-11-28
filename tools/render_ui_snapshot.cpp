@@ -231,7 +231,11 @@ int main() try {
     processor.getStateInformation(session);
     OpenFruitAudioProcessor recalled;
     recalled.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
-    check(recalled.getEngine().loadedSample(0)->filePath == selected->filePath, "External sample restored");
+    const auto recalledSample = recalled.getEngine().loadedSample(0);
+    check(recalledSample != nullptr && recalledSample->isLoaded &&
+              recalledSample->filePath == juce::File(selected->filePath).getFileName().toStdString() &&
+              recalledSample->sampleName == selected->sampleName,
+          "External sample restored");
     check(recalled.getEngine().getStep(1,openfruit::core::PageIndex::PageD,15).ratchets == 2, "Fill pattern restored");
     auto old = juce::AudioProcessor::getXmlFromBinary(session.getData(), static_cast<int>(session.getSize()));
     old->removeAttribute("factoryKit");
