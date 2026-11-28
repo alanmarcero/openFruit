@@ -58,26 +58,48 @@ juce::MemoryBlock encodeFlac(const core::AudioSampleBuffer& sample) {
     return encoded;
 }
 
+constexpr int kMaxEncodedFlacChars = 64 * 1024 * 1024;
+constexpr size_t kMaxFlacBytes = 48u * 1024u * 1024u;
+constexpr int kMaxSampleChannels = 8;
+constexpr juce::int64 kMaxSampleFrames = 384000 * 60;
+constexpr juce::int64 kMaxTotalSamples = 32 * 1024 * 1024;
+
+bool isFactorySamplePath(const std::string& path) {
+    return path.empty() || path.starts_with("[Factory]");
+}
+
+juce::String safeSampleLabel(const std::string& path, const std::string& fallbackName) {
+    if (path.empty())
+        return juce::String(fallbackName);
+    const juce::String raw(path);
+    return juce::File::isAbsolutePath(raw) ? juce::File(raw).getFileName() : raw;
+}
+
 std::shared_ptr<core::AudioSampleBuffer> decodeFlac(const juce::MemoryBlock& encoded,
                                                     const std::string& path,
                                                     const std::string& name) {
-    if (encoded.getSize() == 0)
+    if (encoded.getSize() == 0 || encoded.getSize() > kMaxFlacBytes)
         return {};
     juce::FlacAudioFormat format;
     std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(
         new juce::MemoryInputStream(encoded.getData(), encoded.getSize(), false), true));
-    if (reader == nullptr || reader->numChannels <= 0 || reader->lengthInSamples <= 0)
+    if (reader == nullptr || reader->numChannels <= 0 || reader->numChannels > kMaxSampleChannels
+        || reader->sampleRate < 8000.0 || reader->sampleRate > 384000.0
+        || reader->lengthInSamples <= 0 || reader->lengthInSamples > kMaxSampleFrames
+        || static_cast<juce::int64>(reader->numChannels) * reader->lengthInSamples > kMaxTotalSamples) {
         return {};
+    }
 
     const int channels = static_cast<int>(reader->numChannels);
-    const int frames = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, 0x7fffffff));
+    const int frames = static_cast<int>(reader->lengthInSamples);
     juce::AudioBuffer<float> buffer(channels, frames);
     if (!reader->read(&buffer, 0, frames, 0, true, true))
         return {};
 
+    const auto label = safeSampleLabel(path, name);
     auto sample = std::make_shared<core::AudioSampleBuffer>();
-    sample->filePath = path;
-    sample->sampleName = !name.empty() ? name : juce::File(juce::String(path)).getFileNameWithoutExtension().toStdString();
+    sample->filePath = label.toStdString();
+    sample->sampleName = !name.empty() ? name : juce::File::createFileWithoutCheckingPath(label).getFileNameWithoutExtension().toStdString();
     sample->numChannels = channels;
     sample->sampleRate = reader->sampleRate;
     sample->numSamples = frames;
@@ -99,7 +121,7 @@ bool shouldEmbed(const core::AudioSampleBuffer& sample) {
     return sample.isLoaded
         && sample.numSamples > 0
         && !sample.channels.empty()
-        && juce::File::isAbsolutePath(sample.filePath);
+        && !isFactorySamplePath(sample.filePath);
 }
 
 } // namespace
@@ -111,11 +133,9 @@ juce::ValueTree makeSampleFiles(const core::FruitEngine& engine) {
 
     for (int track = 0; track < core::kMaxTracks; ++track) {
         const auto sample = engine.loadedSample(track);
-        if (sample == nullptr || !juce::File::isAbsolutePath(sample->filePath))
+        if (sample == nullptr || !shouldEmbed(*sample))
             continue;
-        files.setProperty("track" + juce::String(track), juce::String(sample->filePath), nullptr);
-        if (!shouldEmbed(*sample))
-            continue;
+        files.setProperty("track" + juce::String(track), safeSampleLabel(sample->filePath, sample->sampleName), nullptr);
 
         const auto key = contentKey(*sample);
         auto found = blobForKey.find(key);
@@ -152,11 +172,12 @@ void restoreSampleFiles(const juce::ValueTree& files, core::FruitEngine& engine)
             continue;
         juce::MemoryBlock encoded;
         const auto text = child.getProperty("data").toString();
-        if (text.isNotEmpty()) {
+        if (text.isNotEmpty() && text.length() <= kMaxEncodedFlacChars) {
             juce::MemoryOutputStream stream(encoded, false);
             juce::Base64::convertFromBase64(stream, text);
         }
-        blobs[static_cast<int>(child.getProperty("id", -1))] = std::move(encoded);
+        if (encoded.getSize() > 0 && encoded.getSize() <= kMaxFlacBytes)
+            blobs[static_cast<int>(child.getProperty("id", -1))] = std::move(encoded);
     }
 
     bool embedded[core::kMaxTracks] {};
@@ -183,14 +204,12 @@ void restoreSampleFiles(const juce::ValueTree& files, core::FruitEngine& engine)
         if (embedded[track])
             continue;
         const auto path = files.getProperty("track" + juce::String(track)).toString();
-        if (!juce::File::isAbsolutePath(path))
+        if (path.isEmpty())
             continue;
-        auto sample = core::WavReader::loadSample(path.toStdString());
-        if (!sample) {
-            sample = std::make_shared<core::AudioSampleBuffer>();
-            sample->filePath = path.toStdString();
-            sample->sampleName = "Missing: " + juce::File(path).getFileNameWithoutExtension().toStdString();
-        }
+        const auto baseName = juce::File::isAbsolutePath(path) ? juce::File(path).getFileName() : path;
+        auto sample = std::make_shared<core::AudioSampleBuffer>();
+        sample->filePath = "";
+        sample->sampleName = "Missing: " + juce::File::createFileWithoutCheckingPath(baseName).getFileNameWithoutExtension().toStdString();
         engine.loadSampleForTrack(track, std::move(sample));
     }
 }

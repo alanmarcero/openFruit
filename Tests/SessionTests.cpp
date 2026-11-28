@@ -62,7 +62,7 @@ TEST_CASE("Embedded samples round-trip without the original file", "[plugin][sta
         if (child->hasTagName("Blob"))
             ++blobs;
     REQUIRE(blobs == 1);
-    REQUIRE(files->getStringAttribute("track3") == file.getFullPathName());
+    REQUIRE(files->getStringAttribute("track3") == file.getFileName());
 
     file.deleteFile();
     OpenFruitAudioProcessor restored;
@@ -72,18 +72,16 @@ TEST_CASE("Embedded samples round-trip without the original file", "[plugin][sta
     REQUIRE(sample->isLoaded);
     REQUIRE(sample->numSamples == loaded->numSamples);
     REQUIRE_THAT(sampleAt(*sample, 40), Catch::Matchers::WithinAbs(expected, 1.0e-4));
-    REQUIRE(sample->filePath == file.getFullPathName().toStdString());
+    REQUIRE(sample->filePath == file.getFileName().toStdString());
     REQUIRE(restored.getEngine().loadedSample(5)->numSamples == loaded->numSamples);
     directory.deleteRecursively();
 }
 
-TEST_CASE("Legacy path sessions load and are embedded on the next save", "[plugin][state]") {
+TEST_CASE("Untrusted path-only sessions do not load or embed local filesystem files", "[plugin][state]") {
     const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("openfruit-legacy-session");
     directory.createDirectory();
     const auto file = writeTone(directory.getChildFile("hat.wav"), 0.4f);
-    auto original = core::WavReader::loadSample(file.getFullPathName().toStdString());
-    REQUIRE(original != nullptr);
 
     OpenFruitAudioProcessor donor;
     auto state = donor.getAPVTS().copyState();
@@ -99,20 +97,15 @@ TEST_CASE("Legacy path sessions load and are embedded on the next save", "[plugi
     fromPath.setStateInformation(legacy.getData(), static_cast<int>(legacy.getSize()));
     auto loaded = fromPath.getEngine().loadedSample(0);
     REQUIRE(loaded != nullptr);
-    REQUIRE(loaded->isLoaded);
-    REQUIRE_THAT(sampleAt(*loaded, 10), Catch::Matchers::WithinAbs(sampleAt(*original, 10), 1.0e-4));
+    REQUIRE_FALSE(loaded->isLoaded);
+    REQUIRE(loaded->filePath.empty());
 
-    file.deleteFile();
-    juce::MemoryBlock embedded;
-    fromPath.getStateInformation(embedded);
-    OpenFruitAudioProcessor fromSession;
-    fromSession.setStateInformation(embedded.getData(), static_cast<int>(embedded.getSize()));
-    auto kept = fromSession.getEngine().loadedSample(0);
-    REQUIRE(kept != nullptr);
-    REQUIRE(kept->isLoaded);
-    REQUIRE(kept->numSamples == original->numSamples);
-    REQUIRE_THAT(sampleAt(*kept, 10), Catch::Matchers::WithinAbs(sampleAt(*original, 10), 1.0e-4));
-    REQUIRE(kept->filePath == file.getFullPathName().toStdString());
+    juce::MemoryBlock reSaved;
+    fromPath.getStateInformation(reSaved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(reSaved.getData(), static_cast<int>(reSaved.getSize()));
+    REQUIRE(xml != nullptr);
+    auto* savedFiles = xml->getChildByName("SampleFiles");
+    REQUIRE((savedFiles == nullptr || savedFiles->getChildByName("Blob") == nullptr));
     directory.deleteRecursively();
 }
 

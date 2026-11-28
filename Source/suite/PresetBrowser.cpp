@@ -92,6 +92,10 @@ PresetBrowser::PresetBrowser(PresetLibrary& library)
     refreshList();
 }
 
+PresetBrowser::~PresetBrowser() {
+    list_.setModel(nullptr);
+}
+
 void PresetBrowser::timerCallback() {
     stopTimer();
     confirming_ = nullptr;

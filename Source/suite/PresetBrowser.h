@@ -9,6 +9,7 @@ namespace openfruit::suite {
 class PresetBrowser : public juce::Component, private juce::ListBoxModel, private juce::Timer {
 public:
     PresetBrowser(PresetLibrary& library);
+    ~PresetBrowser() override;
     void setColours(SuiteColours colours);
     std::function<juce::MemoryBlock()> captureState;
     std::function<void(const juce::MemoryBlock&, const juce::String& name)> restoreState;
