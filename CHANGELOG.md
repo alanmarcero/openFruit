@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.10.4
+
+- Stops auto-loading or re-embedding arbitrary local filesystem paths from untrusted session XML without embedded FLAC blobs and strips full directory paths from saved sample metadata.
+- Caps embedded FLAC decoding size and detaches the preset browser list model on destruction.
+
 ## v1.10.3
 
 - Polishes padlock badges, controls, overlays, and preset browsing.
