@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.10.5
+
+- Update `render_ui_snapshot` sample restoration check to expect redacted basename-only `filePath` values.
+
 ## v1.10.4
 
 - Stops auto-loading or re-embedding arbitrary local filesystem paths from untrusted session XML without embedded FLAC blobs and strips full directory paths from saved sample metadata.
