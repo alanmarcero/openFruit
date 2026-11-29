@@ -31,15 +31,18 @@ TRAILER = re.compile(
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 1 or not args[0].strip():
-        print("usage: release_notes.py <tag>", file=sys.stderr)
+    tag = args[0].strip() if len(args) == 1 else ""
+    if re.fullmatch(r"v\d+\.\d+\.\d+", tag) is None:
+        print("usage: release_notes.py <vX.Y.Z>", file=sys.stderr)
         return 2
-    sys.stdout.write(compose(args[0].strip(), Path.cwd()))
+    ref = f"refs/tags/{tag}"
+    git("rev-parse", "--verify", "--end-of-options", ref)
+    sys.stdout.write(compose(tag, Path.cwd(), ref))
     return 0
 
 
-def compose(tag: str, root: Path) -> str:
-    notes = changelog_notes(root, tag) or tag_message(tag)
+def compose(tag: str, root: Path, ref: str) -> str:
+    notes = changelog_notes(root, tag) or tag_message(ref)
     repo = os.environ.get("GITHUB_REPOSITORY", "alanmarcero/openFruit")
     image = (
         "![openFruit sequencer]"
@@ -105,13 +108,13 @@ def version_of(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-def tag_message(tag: str) -> str:
-    kind = git("cat-file", "-t", tag).strip()
+def tag_message(ref: str) -> str:
+    kind = git("cat-file", "-t", "--end-of-options", ref).strip()
     if kind == "tag":
-        message = strip_trailers(git("for-each-ref", f"refs/tags/{tag}", "--format=%(contents)"))
+        message = strip_trailers(git("for-each-ref", ref, "--format=%(contents)"))
         if message:
             return message
-    return strip_trailers(git("log", "-1", "--format=%B", tag))
+    return strip_trailers(git("log", "-1", "--format=%B", "--end-of-options", ref))
 
 
 def strip_trailers(message: str) -> str:
