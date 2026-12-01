@@ -36,6 +36,31 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts_(*this, nullptr, "Parameters", openfruit::params::createParameterLayout()) {
 
+    namespace params = openfruit::params;
+    const auto raw = [this](juce::StringRef id) { return apvts_.getRawParameterValue(id); };
+    page_ = raw(params::kPage);
+    trackCount_ = raw(params::kTrackCount);
+    masterVolume_ = raw(params::kMasterVol);
+    outputDb_ = raw(params::kOutputDb);
+    swing_ = raw(params::kSwing);
+    accentAmount_ = raw(params::kAccentAmount);
+    accentEvery_ = raw(params::kAccentEvery);
+    humanize_ = raw(params::kHumanize);
+    songMode_ = raw(params::kSongMode);
+    for (int i = 0; i < openfruit::core::kNumPages; ++i)
+        sectionParameters_[static_cast<size_t>(i)] = { raw(params::songSectionPageId(i)),
+                                                      raw(params::songSectionBarsId(i)), raw(params::songSectionFillId(i)) };
+    for (int i = 0; i < openfruit::core::kMaxTracks; ++i) {
+        trackParameters_[static_cast<size_t>(i)] = {
+            raw(params::trackMidiChId(i)), raw(params::trackVolId(i)), raw(params::trackPanId(i)),
+            raw(params::trackTuneId(i)), raw(params::trackTimingId(i)), raw(params::trackNudgeId(i)),
+            raw(params::trackGrooveId(i)), raw(params::trackMuteId(i)), raw(params::trackSoloId(i)),
+            raw(params::trackFilterId(i)), raw(params::trackHpfId(i)), raw(params::trackDriveId(i)),
+            raw(params::trackAttackId(i)), raw(params::trackDecayId(i)), raw(params::trackSustainId(i)),
+            raw(params::trackReleaseId(i))
+        };
+    }
+
     analysisQueue_ = std::make_unique<openfruit::core::AnalysisQueue>(toneCache_, 5);
     toneCache_.loadFromFile(openfruit::core::ToneCache::getDefaultCachePath());
 
@@ -105,94 +130,42 @@ bool OpenFruitAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts)
 }
 
 void OpenFruitAudioProcessor::syncParametersToEngine() {
-    // 1. Page
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kPage)) {
-        engine_.setActivePage(static_cast<openfruit::core::PageIndex>(static_cast<int>(*p)));
+    namespace core = openfruit::core;
+    const auto value = [this](RawParameter raw) { return midiCc_.valueFor(raw); };
+    engine_.setActivePage(static_cast<core::PageIndex>(static_cast<int>(value(page_))));
+    constexpr std::array counts { core::TrackCountMode::Tracks4, core::TrackCountMode::Tracks8,
+                                  core::TrackCountMode::Tracks12, core::TrackCountMode::Tracks16 };
+    engine_.setTrackCountMode(counts[static_cast<size_t>(std::clamp(static_cast<int>(value(trackCount_)), 0, 3))]);
+    engine_.setMasterVolume(value(masterVolume_));
+    engine_.setOutputDb(value(outputDb_));
+    engine_.setSwing(value(swing_));
+    engine_.setAccentuator(value(accentAmount_), static_cast<int>(value(accentEvery_)));
+    engine_.setHumanize(value(humanize_) * 0.01f);
+    engine_.setSongMode(value(songMode_) > 0.5f);
+    for (int i = 0; i < core::kNumPages; ++i) {
+        const auto& section = sectionParameters_[static_cast<size_t>(i)];
+        engine_.setSongSection(i, { static_cast<core::PageIndex>(static_cast<int>(value(section.page))),
+                                   static_cast<int>(value(section.bars)), value(section.fill) > 0.5f });
     }
-
-    // 2. Track Count
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kTrackCount)) {
-        const int idx = static_cast<int>(*p);
-        if (idx == 0) engine_.setTrackCountMode(openfruit::core::TrackCountMode::Tracks4);
-        if (idx == 1) engine_.setTrackCountMode(openfruit::core::TrackCountMode::Tracks8);
-        if (idx == 2) engine_.setTrackCountMode(openfruit::core::TrackCountMode::Tracks12);
-        if (idx >= 3) engine_.setTrackCountMode(openfruit::core::TrackCountMode::Tracks16);
-    }
-
-    // 3. Master Volume
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kMasterVol)) {
-        engine_.setMasterVolume(*p);
-    }
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kOutputDb)) {
-        engine_.setOutputDb(*p);
-    }
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kSwing)) engine_.setSwing(*p);
-    const float accentAmount = apvts_.getRawParameterValue(openfruit::params::kAccentAmount)->load();
-    const int accentEvery = static_cast<int>(apvts_.getRawParameterValue(openfruit::params::kAccentEvery)->load());
-    engine_.setAccentuator(accentAmount, accentEvery);
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kHumanize)) engine_.setHumanize(*p * 0.01f);
-    if (const auto* p = apvts_.getRawParameterValue(openfruit::params::kSongMode)) engine_.setSongMode(*p > 0.5f);
-    for (int section = 0; section < openfruit::core::kNumPages; ++section) {
-        const auto pageId = openfruit::params::songSectionPageId(section);
-        const auto barsId = openfruit::params::songSectionBarsId(section);
-        const auto fillId = openfruit::params::songSectionFillId(section);
-        const int page = static_cast<int>(apvts_.getRawParameterValue(pageId)->load());
-        const int bars = static_cast<int>(apvts_.getRawParameterValue(barsId)->load());
-        const bool fill = apvts_.getRawParameterValue(fillId)->load() > 0.5f;
-        engine_.setSongSection(section, {static_cast<openfruit::core::PageIndex>(page), bars, fill});
-    }
-
-    // 4. Per-track parameters
-    for (int i = 0; i < openfruit::core::kMaxTracks; ++i) {
-        auto& trk = engine_.getTrack(i);
-        if (const auto* ch = apvts_.getRawParameterValue(openfruit::params::trackMidiChId(i))) {
-            trk.midiChannel = std::clamp(static_cast<int>(*ch), 1, 16);
-        }
-        if (const auto* v = apvts_.getRawParameterValue(openfruit::params::trackVolId(i))) {
-            trk.volume = *v;
-        }
-        if (const auto* pan = apvts_.getRawParameterValue(openfruit::params::trackPanId(i))) {
-            trk.pan = *pan;
-        }
-        if (const auto* tune = apvts_.getRawParameterValue(openfruit::params::trackTuneId(i))) {
-            trk.baseTune = static_cast<int>(*tune);
-        }
-        if (const auto* tm = apvts_.getRawParameterValue(openfruit::params::trackTimingId(i))) {
-            trk.timing = static_cast<openfruit::core::StepTiming>(static_cast<int>(*tm));
-        }
-        if (const auto* nudge = apvts_.getRawParameterValue(openfruit::params::trackNudgeId(i))) {
-            engine_.setTrackNudge(i, *nudge);
-        }
-        if (const auto* groove = apvts_.getRawParameterValue(openfruit::params::trackGrooveId(i))) {
-            engine_.setTrackGroove(i, *groove);
-        }
-        if (const auto* m = apvts_.getRawParameterValue(openfruit::params::trackMuteId(i))) {
-            trk.mute = (*m > 0.5f);
-        }
-        if (const auto* s = apvts_.getRawParameterValue(openfruit::params::trackSoloId(i))) {
-            trk.solo = (*s > 0.5f);
-        }
-        if (const auto* filter = apvts_.getRawParameterValue(openfruit::params::trackFilterId(i))) {
-            trk.filterCutoffHz = *filter;
-        }
-        if (const auto* hpf = apvts_.getRawParameterValue(openfruit::params::trackHpfId(i))) {
-            trk.highPassCutoffHz = *hpf;
-        }
-        if (const auto* drive = apvts_.getRawParameterValue(openfruit::params::trackDriveId(i))) {
-            trk.drive = *drive * 0.01f;
-        }
-        if (const auto* attack = apvts_.getRawParameterValue(openfruit::params::trackAttackId(i))) {
-            trk.amplitudeAttackSeconds = *attack;
-        }
-        if (const auto* decay = apvts_.getRawParameterValue(openfruit::params::trackDecayId(i))) {
-            trk.amplitudeDecaySeconds = *decay;
-        }
-        if (const auto* sustain = apvts_.getRawParameterValue(openfruit::params::trackSustainId(i))) {
-            trk.amplitudeSustain = *sustain * 0.01f;
-        }
-        if (const auto* release = apvts_.getRawParameterValue(openfruit::params::trackReleaseId(i))) {
-            trk.amplitudeReleaseSeconds = *release;
-        }
+    for (int i = 0; i < core::kMaxTracks; ++i) {
+        const auto& p = trackParameters_[static_cast<size_t>(i)];
+        auto& track = engine_.getTrack(i);
+        track.midiChannel = std::clamp(static_cast<int>(value(p.channel)), 1, 16);
+        track.volume = value(p.volume);
+        track.pan = value(p.pan);
+        track.baseTune = static_cast<int>(value(p.tune));
+        track.timing = static_cast<core::StepTiming>(static_cast<int>(value(p.timing)));
+        engine_.setTrackNudge(i, value(p.nudge));
+        engine_.setTrackGroove(i, value(p.groove));
+        track.mute = value(p.mute) > 0.5f;
+        track.solo = value(p.solo) > 0.5f;
+        track.filterCutoffHz = value(p.filter);
+        track.highPassCutoffHz = value(p.hpf);
+        track.drive = value(p.drive) * 0.01f;
+        track.amplitudeAttackSeconds = value(p.attack);
+        track.amplitudeDecaySeconds = value(p.decay);
+        track.amplitudeSustain = value(p.sustain) * 0.01f;
+        track.amplitudeReleaseSeconds = value(p.release);
     }
 }
 
@@ -227,7 +200,12 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
 
     // 3. Render audio alongside MIDI events at their sample offsets.
     openfruit::plugin::processMidiBlock(engine_, midiMessages, left, right, numSamples,
-                                        bpm, ppqPos, isPlaying, getSampleRate());
+                                        bpm, ppqPos, isPlaying, getSampleRate(), this,
+        [](void* context, int cc, int value) {
+            auto& processor = *static_cast<OpenFruitAudioProcessor*>(context);
+            if (processor.midiCc_.applyCc(cc, value))
+                processor.syncParametersToEngine();
+        });
 }
 
 juce::ValueTree OpenFruitAudioProcessor::makeStateTree() {
@@ -382,6 +360,7 @@ void OpenFruitAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
     tree.addChild(session, -1, nullptr);
     if (auto locked = makeLockedParamsTree(); locked.isValid())
         tree.addChild(locked, -1, nullptr);
+    midiCc_.writeState(tree);
     if (auto xml = tree.createXml())
         copyXmlToBinary(*xml, destData);
 }
@@ -404,8 +383,11 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
     if (lockedTree.isValid())
         state.removeChild(lockedTree, nullptr);
 
-    if (!loadingSlot_)
+    if (!loadingSlot_) {
         restoreLockedParamsTree(lockedTree);
+        midiCc_.restoreState(state);
+    }
+    state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
 
     loadFactoryKit(static_cast<int>(state.getProperty("factoryKit", 1)) < 2);
     auto files = state.getChildWithName("SampleFiles");

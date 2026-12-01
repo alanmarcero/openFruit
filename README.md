@@ -38,6 +38,10 @@ The browser handles WAV/BWF, AIFF/AIFC, MP3, FLAC, Ogg Vorbis and additional for
 
 Undo and Redo (or Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z) step back through knob moves, step edits and kit loads. A and B keep two copies of the whole song, each with its own undo history. A>B and B>A copy one into the other. Presets saves a kit in Documents/Alan Marcero/openFruit/Presets. The list shows the factory kits and your kits, with search and favorites. Double-click a kit or press Enter to load it, or step through the list with the arrows beside the kit name. A star after the name marks edits since the last load or save. Factory kits stay read-only. The four editor themes use dark backgrounds.
 
+## Assign MIDI CC
+
+Right-click a parameter control and choose **MIDI CC** to assign CC 0–127 or clear the assignment with **Unassigned**. Send that CC to the plugin’s MIDI input on any channel. The host project saves assignments with the plugin instance, and preset changes keep them. Controls still support manual edits and host automation.
+
 ## Formats
 
 VST3 and LV2 for macOS, Windows, and Linux; AU for macOS; standalone apps for all three platforms.

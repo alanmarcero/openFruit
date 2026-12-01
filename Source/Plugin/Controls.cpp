@@ -23,6 +23,18 @@ void drawPadlockIndicator(juce::Graphics& g, juce::Rectangle<float> bounds, juce
     g.fillRoundedRectangle(body, 1.5f);
 }
 
+float effectiveParamValue(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id) {
+    if (auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor))
+        return processor->midiCc().valueFor(id);
+    const auto* raw = apvts.getRawParameterValue(id);
+    return raw != nullptr ? raw->load() : 0.0f;
+}
+
+void clearMidiCcOverride(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id) {
+    if (auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor))
+        processor->midiCc().clearOverride(id);
+}
+
 bool isParamLockedInApvts(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId) {
     if (auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor))
         return processor->isParamLocked(paramId);
@@ -39,12 +51,17 @@ void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeS
     menu.addItem(lockItemId, (locked ? "Unlock " : "Lock ") + param->getName(64));
     if (processor->hasAnyLockedParam())
         menu.addItem(unlockAllItemId, "Unlock all parameters");
+    juce::PopupMenu cc;
+    processor->midiCc().addMenuItems(cc, paramId);
+    menu.addSubMenu("MIDI CC", cc);
 }
 
 void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValueTreeState& apvts,
                                const juce::String& paramId, int result, int lockItemId, int unlockAllItemId) {
     auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor);
     if (processor == nullptr)
+        return;
+    if (processor->midiCc().applyMenuItem(paramId, result))
         return;
     if (result == lockItemId) {
         processor->setParamLocked(paramId, !processor->isParamLocked(paramId));
@@ -676,13 +693,11 @@ void TrackRowComponent::updateFromEngine() {
     samplePadBtn_.setButtonText(name);
     samplePadBtn_.setTooltip("Audition " + name + (sample ? "   " + juce::String(sample->toneResult.formattedTone()) : ""));
     const bool muted = apvts_ != nullptr
-        ? apvts_->getRawParameterValue(openfruit::params::trackMuteId(trackIdx_))->load() > 0.5f
+        ? effectiveParamValue(*apvts_, params::trackMuteId(trackIdx_)) > 0.5f
         : static_cast<bool>(track.mute);
     const bool soloed = apvts_ != nullptr
-        ? apvts_->getRawParameterValue(openfruit::params::trackSoloId(trackIdx_))->load() > 0.5f
+        ? effectiveParamValue(*apvts_, params::trackSoloId(trackIdx_)) > 0.5f
         : static_cast<bool>(track.solo);
-    engine_.getTrack(trackIdx_).mute = muted;
-    engine_.getTrack(trackIdx_).solo = soloed;
     muteBtn_.setToggleState(muted, juce::dontSendNotification);
     soloBtn_.setToggleState(soloed, juce::dontSendNotification);
 

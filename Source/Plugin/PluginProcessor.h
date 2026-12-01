@@ -6,6 +6,7 @@
 #include "AnalysisQueue.h"
 #include "Parameters.h"
 #include "suite/AbCompare.h"
+#include "suite/MidiCcMapping.h"
 #include "suite/PresetLibrary.h"
 #include "suite/UndoHistory.h"
 #include <mutex>
@@ -46,6 +47,7 @@ public:
     openfruit::core::ToneCache& getToneCache() noexcept { return toneCache_; }
     openfruit::core::AnalysisQueue& getAnalysisQueue() noexcept { return *analysisQueue_; }
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts_; }
+    MidiCcMapping& midiCc() noexcept { return midiCc_; }
     openfruit::suite::UndoHistory& getUndo() noexcept { return undo_[static_cast<size_t>(ab_.active())]; }
     std::array<openfruit::suite::UndoHistory, 2>& getUndoHistories() noexcept { return undo_; }
     openfruit::suite::AbCompare& getAb() noexcept { return ab_; }
@@ -72,7 +74,19 @@ private:
     openfruit::core::FruitEngine engine_;
     openfruit::core::ToneCache toneCache_;
     std::unique_ptr<openfruit::core::AnalysisQueue> analysisQueue_;
+    using RawParameter = const std::atomic<float>*;
     juce::AudioProcessorValueTreeState apvts_;
+    MidiCcMapping midiCc_{ apvts_ };
+    struct TrackParameters {
+        RawParameter channel, volume, pan, tune, timing, nudge, groove, mute, solo;
+        RawParameter filter, hpf, drive, attack, decay, sustain, release;
+    };
+    struct SectionParameters {
+        RawParameter page, bars, fill;
+    };
+    std::array<TrackParameters, openfruit::core::kMaxTracks> trackParameters_;
+    std::array<SectionParameters, openfruit::core::kNumPages> sectionParameters_;
+    RawParameter page_, trackCount_, masterVolume_, outputDb_, swing_, accentAmount_, accentEvery_, humanize_, songMode_;
     openfruit::suite::AbCompare ab_;
     std::array<openfruit::suite::UndoHistory, 2> undo_;
     openfruit::suite::PresetLibrary presets_ { "openFruit" };

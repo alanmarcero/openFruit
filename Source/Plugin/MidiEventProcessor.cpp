@@ -12,7 +12,9 @@ void processMidiBlock(core::FruitEngine& engine,
                       double bpm,
                       double ppqPosition,
                       bool isHostPlaying,
-                      double sampleRate) {
+                      double sampleRate,
+                      void* ccContext,
+                      void (*handleCc)(void*, int, int)) {
     const double effectiveBpm = std::isfinite(bpm) && bpm > 10.0 ? bpm : 120.0;
     const double effectiveSampleRate = std::max(8000.0, sampleRate);
     const double quarterNotesPerSample = effectiveBpm / (effectiveSampleRate * 60.0);
@@ -29,11 +31,17 @@ void processMidiBlock(core::FruitEngine& engine,
         const int eventOffset = std::clamp(metadata.samplePosition, renderedThrough, numSamples);
         renderSegment(renderedThrough, eventOffset);
 
+        if (metadata.numBytes > 3) {
+            renderedThrough = eventOffset;
+            continue;
+        }
         const auto message = metadata.getMessage();
         if (message.isNoteOn()) {
             engine.handleMidiNoteOn(message.getChannel(), message.getNoteNumber(), message.getFloatVelocity());
         } else if (message.isNoteOff()) {
             engine.handleMidiNoteOff(message.getChannel(), message.getNoteNumber());
+        } else if (handleCc != nullptr && message.isController()) {
+            handleCc(ccContext, message.getControllerNumber(), message.getControllerValue());
         }
 
         renderedThrough = eventOffset;

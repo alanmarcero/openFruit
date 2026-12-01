@@ -14,6 +14,8 @@ namespace openfruit::ui {
 inline constexpr int kLaneWidth = 382;
 
 void drawPadlockIndicator(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour accent, juce::Colour background);
+float effectiveParamValue(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id);
+void clearMidiCcOverride(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id);
 bool isParamLockedInApvts(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId);
 void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeState& apvts,
                            const juce::String& paramId, int lockItemId, int unlockAllItemId);
@@ -45,6 +47,16 @@ public:
             return;
         }
         Base::mouseDown(e);
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override {
+        if (!e.mods.isPopupMenu() || !onPopupMenu)
+            Base::mouseDrag(e);
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent& e) override {
+        if (!e.mods.isPopupMenu() || !onPopupMenu)
+            Base::mouseDoubleClick(e);
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
@@ -97,10 +109,21 @@ using LockableComboBox = PopupComponent<juce::ComboBox>;
 template <typename Control>
 void bindParamLock(Control& control, juce::AudioProcessorValueTreeState& apvts,
                    const juce::String& paramId, bool bindPopup = true) {
+    if constexpr (!std::is_same_v<Control, MenuTextButton>)
+        control.setComponentID(paramId);
     if (bindPopup) {
         control.onPopupMenu = [&control, &apvts, paramId] {
             showParamLockMenu(control, apvts, paramId);
         };
+    }
+    auto clearMidi = [&apvts, paramId](const auto& previous) {
+        clearMidiCcOverride(apvts, paramId);
+        if (previous) previous();
+    };
+    if constexpr (std::is_same_v<Control, LockableToggleButton>) {
+        control.onClick = [clearMidi, previous = std::move(control.onClick)] { clearMidi(previous); };
+    } else if constexpr (std::is_same_v<Control, LockableComboBox>) {
+        control.onChange = [clearMidi, previous = std::move(control.onChange)] { clearMidi(previous); };
     }
     control.isLocked = [&apvts, paramId] {
         return isParamLockedInApvts(apvts, paramId);
@@ -195,6 +218,7 @@ public:
     void updatePlayhead(int currentStep, bool live);
     void setShownPage(openfruit::core::PageIndex page) noexcept { page_ = page; }
     void setAnySolo(bool anySolo);
+    bool isSoloed() const noexcept { return soloBtn_.getToggleState(); }
     void setMixView(bool mix);
 
     std::function<void(int trackIdx)> onOpenBrowser, onOpenSettings;

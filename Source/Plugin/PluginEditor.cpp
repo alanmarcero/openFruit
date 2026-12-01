@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "suite/MidiCcControls.h"
 #include "StepEditAction.h"
 
 namespace {
@@ -117,6 +118,14 @@ OpenFruitAudioProcessorEditor::~OpenFruitAudioProcessorEditor() {
 
 void OpenFruitAudioProcessorEditor::timerCallback() {
     headerPanel_.updateFromParameters();
+    const auto refresh = [this](auto&& self, juce::Component& control) -> void {
+        if (!control.isVisible()) return;
+        if (const auto& id = control.getComponentID(); id.isNotEmpty())
+            refreshMidiCcControl(control, id, processorRef_.getAPVTS(), processorRef_.midiCc());
+        for (auto* child : control.getChildren())
+            self(self, *child);
+    };
+    refresh(refresh, *this);
     trackerPanel_.setShownPage(headerPanel_.shownPage(), headerPanel_.playheadLive());
     trackerPanel_.updateFromEngine();
     trackerPanel_.updatePlayhead();
@@ -156,7 +165,7 @@ void OpenFruitAudioProcessorEditor::showPatternMenu(juce::Component& target, ope
          page, firstTrack, count, isPageButton](int result) {
             if (safeThis == nullptr || result == 0)
                 return;
-            if (isPageButton && (result == 100 || result == 101)) {
+            if (isPageButton && (result == 100 || result == 101 || result >= 10000)) {
                 if (safeTarget != nullptr)
                     openfruit::ui::handleParamLockMenuResult(*safeTarget, safeThis->processorRef_.getAPVTS(),
                                                              openfruit::params::kPage, result, 100, 101);

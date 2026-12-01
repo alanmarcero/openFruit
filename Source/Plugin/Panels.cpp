@@ -257,26 +257,18 @@ void HeaderPanel::setTheme(const openfruit::theme::Palette& palette) {
 }
 
 void HeaderPanel::updateFromParameters() {
-    const int page = static_cast<int>(*apvts_.getRawParameterValue(params::kPage));
-    const int count = static_cast<int>(*apvts_.getRawParameterValue(params::kTrackCount));
-    engine_.setActivePage(static_cast<core::PageIndex>(page));
-    constexpr core::TrackCountMode counts[] = {
-        core::TrackCountMode::Tracks4, core::TrackCountMode::Tracks8,
-        core::TrackCountMode::Tracks12, core::TrackCountMode::Tracks16
-    };
-    if (count >= 0 && count < 4)
-        engine_.setTrackCountMode(counts[count]);
-    engine_.setMasterVolume(*apvts_.getRawParameterValue(params::kMasterVol));
-    const bool song = *apvts_.getRawParameterValue(params::kSongMode) > .5f;
+    const int page = static_cast<int>(effectiveParamValue(apvts_, params::kPage));
+    const int count = static_cast<int>(effectiveParamValue(apvts_, params::kTrackCount));
+    const bool song = effectiveParamValue(apvts_, params::kSongMode) > .5f;
     const bool playing = engine_.isPlaying();
 
     // In Song mode the sections pick the playing page, and Follow shows it.
     std::array<core::SongSection, core::kNumPages> sections;
     for (int i = 0; i < core::kNumPages; ++i)
         sections[static_cast<size_t>(i)] = {
-            static_cast<core::PageIndex>(static_cast<int>(*apvts_.getRawParameterValue(params::songSectionPageId(i)))),
-            static_cast<int>(*apvts_.getRawParameterValue(params::songSectionBarsId(i))),
-            *apvts_.getRawParameterValue(params::songSectionFillId(i)) > 0.5f };
+            static_cast<core::PageIndex>(static_cast<int>(effectiveParamValue(apvts_, params::songSectionPageId(i)))),
+            static_cast<int>(effectiveParamValue(apvts_, params::songSectionBarsId(i))),
+            effectiveParamValue(apvts_, params::songSectionFillId(i)) > 0.5f };
     const auto position = core::songPositionAt(sections, std::max(0.0, engine_.displayPpq()));
     const bool follow = session_.getProperty("followSong", false);
     followToggle_.setToggleState(follow, juce::dontSendNotification);
@@ -304,7 +296,7 @@ void HeaderPanel::updateFromParameters() {
         pageBtns_[static_cast<size_t>(i)].setToggleState(i == static_cast<int>(shownPage_), juce::dontSendNotification);
         trackCountBtns_[static_cast<size_t>(i)].setToggleState(i == count, juce::dontSendNotification);
     }
-    const float everyAlpha = *apvts_.getRawParameterValue(params::kAccentAmount) > 0.0f ? 1.0f : 0.4f;
+    const float everyAlpha = effectiveParamValue(apvts_, params::kAccentAmount) > 0.0f ? 1.0f : 0.4f;
     accentEverySlider_.setAlpha(everyAlpha);
     followToggle_.setVisible(song);
     for (size_t i = 0; i < 4; ++i) {
@@ -317,13 +309,12 @@ void HeaderPanel::updateFromParameters() {
         arrangementVisible_ = song;
         if (onArrangementChanged) onArrangementChanged();
     }
-    const int themeId = static_cast<int>(*apvts_.getRawParameterValue(params::kTheme)) + 1;
+    const int themeId = static_cast<int>(effectiveParamValue(apvts_, params::kTheme)) + 1;
     if (themeId != themeBox_.getSelectedId()) {
         themeBox_.setSelectedId(themeId, juce::dontSendNotification);
         engine_.setColorTheme(static_cast<core::ColorTheme>(themeId-1));
         if (onThemeChanged) onThemeChanged();
     }
-    masterVolSlider_.setValue(*apvts_.getRawParameterValue(params::kMasterVol), juce::dontSendNotification);
     playBtn_.setButtonText(playing ? "Pause" : "Play");
     playBtn_.setToggleState(playing, juce::dontSendNotification);
     const int transport = playing ? 2 : static_cast<int>(engine_.isHostSyncArmed());
@@ -518,14 +509,16 @@ void TrackerPanel::setVisibleTrackCount(int count) {
 }
 
 void TrackerPanel::updateFromEngine() {
-    const int count = engine_.getActiveTrackCount();
+    const int count = apvts_ != nullptr
+        ? 4 * (1 + static_cast<int>(effectiveParamValue(*apvts_, params::kTrackCount)))
+        : engine_.getActiveTrackCount();
     if (count != visibleTrackCount_) setVisibleTrackCount(count);
     for (int i = 0; i < visibleTrackCount_; ++i) {
         rows_[static_cast<size_t>(i)]->updateFromEngine();
     }
     // A muted track, or any other track while one is soloed, plays nothing.
     const bool anySolo = std::any_of(rows_.begin(), rows_.begin() + visibleTrackCount_,
-        [this](const auto& row) { return static_cast<bool>(engine_.getTrack(row->getTrackIndex()).solo); });
+        [](const auto& row) { return row->isSoloed(); });
     for (int i = 0; i < visibleTrackCount_; ++i)
         rows_[static_cast<size_t>(i)]->setAnySolo(anySolo);
 }

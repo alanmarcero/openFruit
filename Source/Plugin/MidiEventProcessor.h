@@ -13,6 +13,8 @@ void processMidiBlock(core::FruitEngine& engine,
                       double bpm,
                       double ppqPosition,
                       bool isHostPlaying,
-                      double sampleRate);
+                      double sampleRate,
+                      void* ccContext = nullptr,
+                      void (*handleCc)(void*, int, int) = nullptr);
 
 } // namespace openfruit::plugin
