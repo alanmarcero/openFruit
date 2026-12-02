@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.10.6
+
+- Adds right-click MIDI CC parameter assignments saved with the session.
+
 ## v1.10.5
 
 - Update `render_ui_snapshot` sample restoration check to expect redacted basename-only `filePath` values.
