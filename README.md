@@ -4,7 +4,7 @@ A step sequencer and sample player for drum patterns. Create patterns one hit at
 
 ![openFruit step sequencer](docs/screenshots/preview.png)
 
-[Download the latest release](https://github.com/alanmarcero/openFruit/releases/latest) · [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest)
+[Download the latest release](https://github.com/alanmarcero/openFruit-releases/releases/latest) · [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest)
 
 ## Beta
 
