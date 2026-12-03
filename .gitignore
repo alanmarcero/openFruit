@@ -11,3 +11,4 @@ compile_commands.json
 .vscode/
 *.zip
 openfruit_tone_cache.tsv
+.release-repo/

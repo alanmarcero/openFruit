@@ -28,7 +28,7 @@ if (juce / "LICENSE.md").is_file():
 repository = os.environ.get("GITHUB_REPOSITORY", "alanmarcero/openFruit")
 revision = os.environ.get("GITHUB_SHA", "main")
 (package / "SOURCE.txt").write_text(
-    f"Plugin source and build instructions: https://github.com/{repository}/tree/{revision}\n"
+    f"Plugin releases: https://github.com/alanmarcero/openFruit-releases (revision {revision})\n"
     "JUCE source and notices: https://github.com/juce-framework/JUCE/tree/8.0.9\n"
     "JUCE is dual licensed under AGPL-3.0 or a commercial JUCE license.\n"
     "Project licensing is described by the included project files.\n"
