@@ -42,7 +42,8 @@ bool isParamLockedInApvts(juce::AudioProcessorValueTreeState& apvts, const juce:
 }
 
 void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeState& apvts,
-                           const juce::String& paramId, int lockItemId, int unlockAllItemId) {
+                           const juce::String& paramId, int lockItemId, int unlockAllItemId,
+                           std::vector<float>* valueMenuValues) {
     auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor);
     auto* param = apvts.getParameter(paramId);
     if (processor == nullptr || param == nullptr)
@@ -54,20 +55,30 @@ void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeS
     juce::PopupMenu cc;
     processor->midiCc().addMenuItems(cc, paramId);
     menu.addSubMenu("MIDI CC", cc);
+    if (valueMenuValues != nullptr) {
+        juce::PopupMenu valueMenu;
+        processor->midiCc().addValueMenuItems(valueMenu, paramId, *valueMenuValues);
+        menu.addSubMenu("Value", valueMenu);
+    }
 }
 
 void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValueTreeState& apvts,
-                               const juce::String& paramId, int result, int lockItemId, int unlockAllItemId) {
+                               const juce::String& paramId, int result, int lockItemId, int unlockAllItemId,
+                               const std::vector<float>* valueMenuValues) {
     auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor);
     if (processor == nullptr)
         return;
     if (processor->midiCc().applyMenuItem(paramId, result))
         return;
+    if (valueMenuValues != nullptr && processor->midiCc().applyValueMenuItem(paramId, result, *valueMenuValues))
+        return;
     if (result == lockItemId) {
         processor->setParamLocked(paramId, !processor->isParamLocked(paramId));
         if (auto* top = target.getTopLevelComponent())
             top->repaint();
-    } else if (result == unlockAllItemId) {
+        return;
+    }
+    if (result == unlockAllItemId) {
         processor->unlockAllParams();
         if (auto* top = target.getTopLevelComponent())
             top->repaint();
@@ -76,14 +87,16 @@ void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValu
 
 void showParamLockMenu(juce::Component& target, juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId) {
     juce::PopupMenu menu;
-    addParamLockMenuItems(menu, apvts, paramId, 1, 2);
+    std::vector<float> valueItems;
+    addParamLockMenuItems(menu, apvts, paramId, 1, 2, &valueItems);
     if (menu.getNumItems() == 0)
         return;
     menu.setLookAndFeel(&target.getLookAndFeel());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target),
-        [safeTarget = juce::Component::SafePointer<juce::Component>(&target), &apvts, paramId](int result) {
+        [safeTarget = juce::Component::SafePointer<juce::Component>(&target), &apvts, paramId,
+         values = std::move(valueItems)](int result) {
             if (safeTarget != nullptr && result != 0)
-                handleParamLockMenuResult(*safeTarget, apvts, paramId, result, 1, 2);
+                handleParamLockMenuResult(*safeTarget, apvts, paramId, result, 1, 2, &values);
         });
 }
 

@@ -18,9 +18,11 @@ float effectiveParamValue(juce::AudioProcessorValueTreeState& apvts, juce::Strin
 void clearMidiCcOverride(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id);
 bool isParamLockedInApvts(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId);
 void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeState& apvts,
-                           const juce::String& paramId, int lockItemId, int unlockAllItemId);
+                           const juce::String& paramId, int lockItemId, int unlockAllItemId,
+                           std::vector<float>* valueMenuValues = nullptr);
 void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValueTreeState& apvts,
-                               const juce::String& paramId, int result, int lockItemId, int unlockAllItemId);
+                               const juce::String& paramId, int result, int lockItemId, int unlockAllItemId,
+                               const std::vector<float>* valueMenuValues = nullptr);
 void showParamLockMenu(juce::Component& target, juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId);
 
 // Wraps a JUCE widget so right-clicks open a popup menu and locked parameters show a padlock badge.
