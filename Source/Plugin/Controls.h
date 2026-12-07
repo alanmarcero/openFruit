@@ -13,19 +13,18 @@ namespace openfruit::ui {
 
 inline constexpr int kLaneWidth = 382;
 
-void drawPadlockIndicator(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour accent, juce::Colour background);
 float effectiveParamValue(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id);
 void clearMidiCcOverride(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id);
 bool isParamLockedInApvts(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId);
 void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeState& apvts,
-                           const juce::String& paramId, int lockItemId, int unlockAllItemId,
+                           const juce::String& paramId, int lockItemId,
                            std::vector<float>* valueMenuValues = nullptr);
 void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValueTreeState& apvts,
-                               const juce::String& paramId, int result, int lockItemId, int unlockAllItemId,
+                               const juce::String& paramId, int result, int lockItemId,
                                const std::vector<float>* valueMenuValues = nullptr);
 void showParamLockMenu(juce::Component& target, juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId);
 
-// Wraps a JUCE widget so right-clicks open a popup menu and locked parameters show a padlock badge.
+// Wraps a JUCE widget so right-clicks or Alt-clicks open a popup menu.
 template <typename Base>
 class PopupComponent : public Base {
 public:
@@ -41,10 +40,9 @@ public:
     }
 
     std::function<void()> onPopupMenu;
-    std::function<bool()> isLocked;
 
     void mouseDown(const juce::MouseEvent& e) override {
-        if (e.mods.isPopupMenu() && onPopupMenu) {
+        if ((e.mods.isPopupMenu() || e.mods.isAltDown()) && onPopupMenu) {
             onPopupMenu();
             return;
         }
@@ -52,53 +50,30 @@ public:
     }
 
     void mouseDrag(const juce::MouseEvent& e) override {
-        if (!e.mods.isPopupMenu() || !onPopupMenu)
+        if (!(e.mods.isPopupMenu() || e.mods.isAltDown()) || !onPopupMenu)
             Base::mouseDrag(e);
     }
 
     void mouseDoubleClick(const juce::MouseEvent& e) override {
-        if (!e.mods.isPopupMenu() || !onPopupMenu)
+        if (!(e.mods.isPopupMenu() || e.mods.isAltDown()) || !onPopupMenu)
             Base::mouseDoubleClick(e);
     }
 
     void mouseUp(const juce::MouseEvent& e) override {
-        if (e.mods.isPopupMenu() && onPopupMenu)
+        if ((e.mods.isPopupMenu() || e.mods.isAltDown()) && onPopupMenu)
             return;
         Base::mouseUp(e);
-    }
-
-    void paintOverChildren(juce::Graphics& g) override {
-        Base::paintOverChildren(g);
-        if (!isLocked || !isLocked())
-            return;
-        auto area = padlockBounds();
-        drawPadlockIndicator(g, area,
-                             Base::findColour(juce::Slider::thumbColourId, true),
-                             Base::findColour(juce::ResizableWindow::backgroundColourId, true));
     }
 
 private:
     struct ChildPopupListener : public juce::MouseListener {
         explicit ChildPopupListener(PopupComponent& owner) : owner_(owner) {}
         void mouseDown(const juce::MouseEvent& e) override {
-            if (e.eventComponent != &owner_ && e.mods.isPopupMenu() && owner_.onPopupMenu)
+            if (e.eventComponent != &owner_ && (e.mods.isPopupMenu() || e.mods.isAltDown()) && owner_.onPopupMenu)
                 owner_.onPopupMenu();
         }
         PopupComponent& owner_;
     };
-
-    juce::Rectangle<float> padlockBounds() const {
-        const float w = static_cast<float>(Base::getWidth());
-        if constexpr (std::is_base_of_v<juce::ComboBox, Base>) {
-            return { w - 28.0f, 2.0f, 10.0f, 11.0f };
-        }
-        if constexpr (std::is_base_of_v<juce::Slider, Base>) {
-            if (Base::getSliderStyle() == juce::Slider::IncDecButtons) {
-                return { 2.0f, 2.0f, 10.0f, 11.0f };
-            }
-        }
-        return { w - 12.0f, 2.0f, 10.0f, 11.0f };
-    }
 
     ChildPopupListener childListener_ { *this };
 };
@@ -127,9 +102,6 @@ void bindParamLock(Control& control, juce::AudioProcessorValueTreeState& apvts,
     } else if constexpr (std::is_same_v<Control, LockableComboBox>) {
         control.onChange = [clearMidi, previous = std::move(control.onChange)] { clearMidi(previous); };
     }
-    control.isLocked = [&apvts, paramId] {
-        return isParamLockedInApvts(apvts, paramId);
-    };
 }
 
 class CyberStepPad : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {

@@ -90,12 +90,12 @@ void CyberLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int wid
 juce::Label* CyberLookAndFeel::createSliderTextBox(juce::Slider& slider) {
     struct SliderTextBoxLabel final : public juce::Label {
         void mouseDown(const juce::MouseEvent& e) override {
-            if (e.mods.isPopupMenu())
+            if (e.mods.isPopupMenu() || e.mods.isAltDown())
                 return;
             juce::Label::mouseDown(e);
         }
         void mouseUp(const juce::MouseEvent& e) override {
-            if (e.mods.isPopupMenu())
+            if (e.mods.isPopupMenu() || e.mods.isAltDown())
                 return;
             juce::Label::mouseUp(e);
         }

@@ -157,7 +157,7 @@ void OpenFruitAudioProcessorEditor::showPatternMenu(juce::Component& target, ope
     std::vector<float> pageValues;
     if (isPageButton) {
         menu.addSeparator();
-        openfruit::ui::addParamLockMenuItems(menu, processorRef_.getAPVTS(), openfruit::params::kPage, 100, 101,
+        openfruit::ui::addParamLockMenuItems(menu, processorRef_.getAPVTS(), openfruit::params::kPage, 100,
                                              &pageValues);
     }
     menu.setLookAndFeel(&cyberLookAndFeel_);
@@ -167,10 +167,10 @@ void OpenFruitAudioProcessorEditor::showPatternMenu(juce::Component& target, ope
          page, firstTrack, count, isPageButton, values = std::move(pageValues)](int result) {
             if (safeThis == nullptr || result == 0)
                 return;
-            if (isPageButton && (result == 100 || result == 101 || result >= 10000)) {
+            if (isPageButton && (result == 100 || result >= 10000)) {
                 if (safeTarget != nullptr)
                     openfruit::ui::handleParamLockMenuResult(*safeTarget, safeThis->processorRef_.getAPVTS(),
-                                                             openfruit::params::kPage, result, 100, 101, &values);
+                                                             openfruit::params::kPage, result, 100, &values);
                 return;
             }
             auto& engine = safeThis->processorRef_.getEngine();

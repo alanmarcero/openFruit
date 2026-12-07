@@ -7,22 +7,6 @@
 
 namespace openfruit::ui {
 
-void drawPadlockIndicator(juce::Graphics& g, juce::Rectangle<float> bounds, juce::Colour accent, juce::Colour background) {
-    g.setColour(background.withAlpha(0.85f));
-    g.fillRoundedRectangle(bounds.expanded(1.0f), 2.5f);
-
-    const auto body = bounds.withTrimmedTop(bounds.getHeight() * 0.42f).reduced(1.0f, 0.5f);
-    const float shackleWidth = body.getWidth() * 0.62f;
-    const float shackleLeft = body.getCentreX() - shackleWidth * 0.5f;
-    const float shackleTop = bounds.getY() + 0.5f;
-    juce::Path shackle;
-    shackle.addArc(shackleLeft, shackleTop, shackleWidth, body.getY() - shackleTop + shackleWidth * 0.45f,
-                   juce::MathConstants<float>::pi * 1.5f, juce::MathConstants<float>::pi * 2.5f, true);
-    g.setColour(accent);
-    g.strokePath(shackle, juce::PathStrokeType(1.3f));
-    g.fillRoundedRectangle(body, 1.5f);
-}
-
 float effectiveParamValue(juce::AudioProcessorValueTreeState& apvts, juce::StringRef id) {
     if (auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor))
         return processor->midiCc().valueFor(id);
@@ -42,16 +26,14 @@ bool isParamLockedInApvts(juce::AudioProcessorValueTreeState& apvts, const juce:
 }
 
 void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeState& apvts,
-                           const juce::String& paramId, int lockItemId, int unlockAllItemId,
+                           const juce::String& paramId, int lockItemId,
                            std::vector<float>* valueMenuValues) {
     auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor);
     auto* param = apvts.getParameter(paramId);
     if (processor == nullptr || param == nullptr)
         return;
     const bool locked = processor->isParamLocked(paramId);
-    menu.addItem(lockItemId, (locked ? "Unlock " : "Lock ") + param->getName(64));
-    if (processor->hasAnyLockedParam())
-        menu.addItem(unlockAllItemId, "Unlock all parameters");
+    menu.addItem(lockItemId, "Lock Param", true, locked);
     juce::PopupMenu cc;
     processor->midiCc().addMenuItems(cc, paramId);
     menu.addSubMenu("MIDI CC", cc);
@@ -63,7 +45,7 @@ void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeS
 }
 
 void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValueTreeState& apvts,
-                               const juce::String& paramId, int result, int lockItemId, int unlockAllItemId,
+                               const juce::String& paramId, int result, int lockItemId,
                                const std::vector<float>* valueMenuValues) {
     auto* processor = dynamic_cast<OpenFruitAudioProcessor*>(&apvts.processor);
     if (processor == nullptr)
@@ -74,21 +56,13 @@ void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValu
         return;
     if (result == lockItemId) {
         processor->setParamLocked(paramId, !processor->isParamLocked(paramId));
-        if (auto* top = target.getTopLevelComponent())
-            top->repaint();
-        return;
-    }
-    if (result == unlockAllItemId) {
-        processor->unlockAllParams();
-        if (auto* top = target.getTopLevelComponent())
-            top->repaint();
     }
 }
 
 void showParamLockMenu(juce::Component& target, juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId) {
     juce::PopupMenu menu;
     std::vector<float> valueItems;
-    addParamLockMenuItems(menu, apvts, paramId, 1, 2, &valueItems);
+    addParamLockMenuItems(menu, apvts, paramId, 1, &valueItems);
     if (menu.getNumItems() == 0)
         return;
     menu.setLookAndFeel(&target.getLookAndFeel());
@@ -96,7 +70,7 @@ void showParamLockMenu(juce::Component& target, juce::AudioProcessorValueTreeSta
         [safeTarget = juce::Component::SafePointer<juce::Component>(&target), &apvts, paramId,
          values = std::move(valueItems)](int result) {
             if (safeTarget != nullptr && result != 0)
-                handleParamLockMenuResult(*safeTarget, apvts, paramId, result, 1, 2, &values);
+                handleParamLockMenuResult(*safeTarget, apvts, paramId, result, 1, &values);
         });
 }
 
