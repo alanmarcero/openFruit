@@ -361,3 +361,51 @@ TEST_CASE("Every RangedAudioParameter can be locked, survives state roundtrip, a
     REQUIRE(swing != nullptr);
     REQUIRE_THAT(swing->getValue(), Catch::Matchers::WithinAbs(swing->getDefaultValue(), 1.0e-4f));
 }
+
+TEST_CASE("LastSessionState recalls kit, parameter edits, and pattern edits across restart", "[plugin][session]") {
+    const auto stateFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("openfruit-last-session-test.bin");
+    stateFile.deleteFile();
+
+    {
+        OpenFruitAudioProcessor p1;
+        p1.getLastSession().enableForTesting(stateFile);
+        const auto kits = p1.getPresets().list();
+        const auto halftime = std::find_if(kits.begin(), kits.end(),
+            [](const suite::PresetEntry& kit) { return kit.name == "Halftime"; });
+        REQUIRE(halftime != kits.end());
+        juce::MemoryBlock block;
+        juce::String error;
+        REQUIRE(p1.getPresets().load(*halftime, block, error));
+        p1.loadPresetBlock(block, halftime->name);
+
+        auto* swing = p1.getAPVTS().getParameter(params::kSwing);
+        REQUIRE(swing != nullptr);
+        swing->setValueNotifyingHost(swing->convertTo0to1(0.37f));
+
+        core::StepData custom;
+        custom.active = true;
+        custom.velocity = 0.61f;
+        custom.ratchets = 4;
+        p1.getEngine().setStepData(2, core::PageIndex::PageB, 9, custom);
+        p1.markEdited();
+        REQUIRE(p1.getLastSession().isDirty());
+    }
+
+    REQUIRE(stateFile.existsAsFile());
+    {
+        OpenFruitAudioProcessor p2;
+        p2.getLastSession().enableForTesting(stateFile);
+        REQUIRE(p2.getPresetName() == "Halftime");
+        REQUIRE(p2.isPresetEdited());
+        auto* swing = p2.getAPVTS().getParameter(params::kSwing);
+        REQUIRE(swing != nullptr);
+        REQUIRE_THAT(swing->convertFrom0to1(swing->getValue()), Catch::Matchers::WithinAbs(0.37f, 1.0e-3f));
+        const auto step = p2.getEngine().getStep(2, core::PageIndex::PageB, 9);
+        REQUIRE(step.active);
+        REQUIRE_THAT(step.velocity, Catch::Matchers::WithinAbs(0.61f, 1.0e-3f));
+        REQUIRE(step.ratchets == 4);
+    }
+
+    stateFile.deleteFile();
+}

@@ -6,6 +6,7 @@
 #include "AnalysisQueue.h"
 #include "Parameters.h"
 #include "suite/AbCompare.h"
+#include "suite/LastSessionState.h"
 #include "suite/MidiCcMapping.h"
 #include "suite/PresetLibrary.h"
 #include "suite/UndoHistory.h"
@@ -52,6 +53,7 @@ public:
     std::array<openfruit::suite::UndoHistory, 2>& getUndoHistories() noexcept { return undo_; }
     openfruit::suite::AbCompare& getAb() noexcept { return ab_; }
     openfruit::suite::PresetLibrary& getPresets() noexcept { return presets_; }
+    openfruit::suite::LastSessionState& getLastSession() noexcept { return lastSession_; }
     // Editor and view settings saved with the session, not with A/B slots or kits.
     juce::ValueTree getSessionState() noexcept { return session_; }
 
@@ -60,7 +62,10 @@ public:
     void loadPresetBlock(const juce::MemoryBlock& block, const juce::String& name);
     void presetSaved(const juce::String& name);
     void performEdit(juce::UndoableAction* action);
-    void markEdited() noexcept { presetEdited_ = true; }
+    void markEdited() noexcept {
+        presetEdited_ = true;
+        lastSession_.markDirty();
+    }
     [[nodiscard]] const juce::String& getPresetName() const noexcept { return presetName_; }
     [[nodiscard]] bool isPresetEdited() const noexcept { return presetEdited_; }
     [[nodiscard]] juce::MemoryBlock captureInnerState();
@@ -109,6 +114,8 @@ private:
     std::set<juce::String> lockedParams_;
     [[nodiscard]] juce::ValueTree makeLockedParamsTree() const;
     void restoreLockedParamsTree(const juce::ValueTree& tree);
+
+    openfruit::suite::LastSessionState lastSession_{ *this, "openFruit" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenFruitAudioProcessor)
 };

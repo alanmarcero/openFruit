@@ -64,3 +64,33 @@ TEST_CASE("ToneCache disk serialization and reload", "[ToneCache]") {
 
     std::filesystem::remove(tempFile);
 }
+
+TEST_CASE("ToneCache preserves Windows backslash paths across repeated save/load cycles", "[ToneCache]") {
+    const std::string tempFile = (std::filesystem::temp_directory_path() / "test_openfruit_winpath_cache.tsv").string();
+    const std::string winPath = R"(C:\Samples\Drums\Kick_01.wav)";
+
+    ToneAnalysisResult res;
+    res.dominantFrequencyHz = 55.0;
+    res.noteName = "A1";
+    res.midiNote = 33;
+    res.durationSeconds = 0.4;
+    res.hasClearTone = true;
+
+    ToneCache cache;
+    cache.put(winPath, 1700000001, 12345, res);
+    REQUIRE(cache.saveToFile(tempFile));
+    const auto firstSize = std::filesystem::file_size(tempFile);
+
+    for (int i = 0; i < 6; ++i) {
+        ToneCache reloaded;
+        REQUIRE(reloaded.loadFromFile(tempFile));
+        REQUIRE(reloaded.size() == 1);
+        auto found = reloaded.get(winPath, 1700000001, 12345);
+        REQUIRE(found.has_value());
+        REQUIRE(found->noteName == "A1");
+        REQUIRE(reloaded.saveToFile(tempFile));
+        REQUIRE(std::filesystem::file_size(tempFile) == firstSize);
+    }
+
+    std::filesystem::remove(tempFile);
+}

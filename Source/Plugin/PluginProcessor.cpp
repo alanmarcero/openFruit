@@ -3,6 +3,7 @@
 #include "MidiEventProcessor.h"
 #include "PatternState.h"
 #include "SampleState.h"
+#include <optional>
 
 // One kit load is one undo step. Both states belong to the active A/B slot.
 class OpenFruitAudioProcessor::PresetLoadAction : public juce::UndoableAction {
@@ -62,7 +63,8 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
     }
 
     analysisQueue_ = std::make_unique<openfruit::core::AnalysisQueue>(toneCache_, 5);
-    toneCache_.loadFromFile(openfruit::core::ToneCache::getDefaultCachePath());
+    if (wrapperType != wrapperType_Undefined)
+        toneCache_.loadFromFile(openfruit::core::ToneCache::getDefaultCachePath());
 
     loadFactoryKit(false);
     // Four related phrases: straight floor, syncopated hats, halftime, and a tom fill.
@@ -92,6 +94,7 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
     for (auto& history : undo_)
         history.onEdit = [this] { markEdited(); };
     getUndo().attach(*this);
+    lastSession_.initialize();
 }
 
 void OpenFruitAudioProcessor::loadFactoryKit(bool legacy) {
@@ -107,7 +110,9 @@ void OpenFruitAudioProcessor::loadFactoryKit(bool legacy) {
 }
 
 OpenFruitAudioProcessor::~OpenFruitAudioProcessor() {
-    toneCache_.saveToFile(openfruit::core::ToneCache::getDefaultCachePath());
+    lastSession_.shutdown();
+    if (wrapperType != wrapperType_Undefined)
+        toneCache_.saveToFile(openfruit::core::ToneCache::getDefaultCachePath());
     if (analysisQueue_) {
         analysisQueue_->stop();
     }
@@ -272,6 +277,8 @@ void OpenFruitAudioProcessor::selectAbSlot(int index) {
     ab_.setActive(index);
     restoreBlock(ab_.slot(index));
     getUndo().attach(*this);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenFruitAudioProcessor::copyAbSlot(int from, int to) {
@@ -282,16 +289,22 @@ void OpenFruitAudioProcessor::copyAbSlot(int from, int to) {
     undo_[static_cast<size_t>(to)].clearUndoHistory();
     if (ab_.active() == to)
         restoreBlock(ab_.slot(to));
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenFruitAudioProcessor::loadPresetBlock(const juce::MemoryBlock& block, const juce::String& name) {
     getUndo().beginNewTransaction();
     getUndo().perform(new PresetLoadAction(*this, captureInnerState(), block, name));
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenFruitAudioProcessor::presetSaved(const juce::String& name) {
     presetName_ = openfruit::suite::PresetLibrary::sanitiseName(name);
     presetEdited_ = false;
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenFruitAudioProcessor::performEdit(juce::UndoableAction* action) {
@@ -306,18 +319,24 @@ bool OpenFruitAudioProcessor::isParamLocked(const juce::String& paramId) const {
 }
 
 void OpenFruitAudioProcessor::setParamLocked(const juce::String& paramId, bool locked) {
-    std::lock_guard<std::mutex> lock(lockMutex_);
-    if (locked) {
-        if (apvts_.getParameter(paramId) != nullptr)
-            lockedParams_.insert(paramId);
-    } else {
-        lockedParams_.erase(paramId);
+    {
+        std::lock_guard<std::mutex> lock(lockMutex_);
+        if (locked) {
+            if (apvts_.getParameter(paramId) != nullptr)
+                lockedParams_.insert(paramId);
+        } else {
+            lockedParams_.erase(paramId);
+        }
     }
+    lastSession_.markDirty();
 }
 
 void OpenFruitAudioProcessor::unlockAllParams() {
-    std::lock_guard<std::mutex> lock(lockMutex_);
-    lockedParams_.clear();
+    {
+        std::lock_guard<std::mutex> lock(lockMutex_);
+        lockedParams_.clear();
+    }
+    lastSession_.markDirty();
 }
 
 bool OpenFruitAudioProcessor::hasAnyLockedParam() const {
@@ -366,79 +385,91 @@ void OpenFruitAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
 }
 
 void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    if (!loadingSlot_ && lastSession_.shouldIgnoreIncomingState())
+        return;
+
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState == nullptr || !xmlState->hasTagName(apvts_.state.getType()))
         return;
 
-    auto state = juce::ValueTree::fromXml(*xmlState);
-    auto patterns = state.getChildWithName("StepPatterns");
-    if (patterns.isValid())
-        state.removeChild(patterns, nullptr);
-    auto abTree = state.getChildWithName("AbSlots");
-    if (abTree.isValid())
-        state.removeChild(abTree, nullptr);
-    const auto session = state.getChildWithName("Session");
-    state.removeChild(session, nullptr);
-    const auto lockedTree = state.getChildWithName("LockedParams");
-    if (lockedTree.isValid())
-        state.removeChild(lockedTree, nullptr);
+    {
+        std::optional<openfruit::suite::LastSessionState::ScopedSuppression> suppressDirty;
+        if (!loadingSlot_)
+            suppressDirty.emplace(lastSession_.suppressMarkingDirty());
 
-    if (!loadingSlot_) {
-        restoreLockedParamsTree(lockedTree);
-        midiCc_.restoreState(state);
-    }
-    state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
+        auto state = juce::ValueTree::fromXml(*xmlState);
+        auto patterns = state.getChildWithName("StepPatterns");
+        if (patterns.isValid())
+            state.removeChild(patterns, nullptr);
+        auto abTree = state.getChildWithName("AbSlots");
+        if (abTree.isValid())
+            state.removeChild(abTree, nullptr);
+        const auto session = state.getChildWithName("Session");
+        state.removeChild(session, nullptr);
+        const auto lockedTree = state.getChildWithName("LockedParams");
+        if (lockedTree.isValid())
+            state.removeChild(lockedTree, nullptr);
 
-    loadFactoryKit(static_cast<int>(state.getProperty("factoryKit", 1)) < 2);
-    auto files = state.getChildWithName("SampleFiles");
-    if (files.isValid())
-        state.removeChild(files, nullptr);
+        if (!loadingSlot_) {
+            restoreLockedParamsTree(lockedTree);
+            midiCc_.restoreState(state);
+        }
+        state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
 
-    std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
-    if (loadingSlot_) {
-        for (auto* param : getParameters()) {
-            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param)) {
-                if (isParamLocked(ranged->getParameterID()))
-                    preserved.emplace_back(ranged, ranged->getValue());
+        loadFactoryKit(static_cast<int>(state.getProperty("factoryKit", 1)) < 2);
+        auto files = state.getChildWithName("SampleFiles");
+        if (files.isValid())
+            state.removeChild(files, nullptr);
+
+        std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
+        if (loadingSlot_) {
+            for (auto* param : getParameters()) {
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param)) {
+                    if (isParamLocked(ranged->getParameterID()))
+                        preserved.emplace_back(ranged, ranged->getValue());
+                }
             }
+        }
+
+        ++stateRestoreDepth_;
+        getUndo().suspend(true);
+        apvts_.replaceState(state);
+        for (const auto& [ranged, value] : preserved)
+            ranged->setValueNotifyingHost(value);
+        syncParametersToEngine();
+        if (files.isValid())
+            openfruit::plugin::restoreSampleFiles(files, engine_);
+        openfruit::plugin::restorePatternStateIfPresent(patterns, engine_);
+        presetName_ = state.getProperty("presetName").toString();
+        presetEdited_ = state.getProperty("presetEdited", false);
+        getUndo().suspend(false);
+        --stateRestoreDepth_;
+
+        if (!loadingSlot_) {
+            session_.copyPropertiesFrom(session, nullptr);
+            engine_.setHostSyncArmed(session_.getProperty("hostSyncArmed", false));
+            for (auto& history : undo_)
+                history.clearUndoHistory();
+            getUndo().detach();
+            const auto current = treeToBlock(makeStateTree());
+            if (abTree.isValid()) {
+                juce::MemoryBlock other;
+                const auto text = abTree.getProperty("other").toString();
+                if (text.isNotEmpty()) {
+                    juce::MemoryOutputStream stream(other, false);
+                    juce::Base64::convertFromBase64(stream, text);
+                }
+                const int active = static_cast<int>(abTree.getProperty("active", 0)) == 1 ? 1 : 0;
+                ab_.install(active, current, other);
+            } else {
+                ab_.seed(current);
+            }
+            getUndo().attach(*this);
         }
     }
 
-    ++stateRestoreDepth_;
-    getUndo().suspend(true);
-    apvts_.replaceState(state);
-    for (const auto& [ranged, value] : preserved)
-        ranged->setValueNotifyingHost(value);
-    syncParametersToEngine();
-    if (files.isValid())
-        openfruit::plugin::restoreSampleFiles(files, engine_);
-    openfruit::plugin::restorePatternStateIfPresent(patterns, engine_);
-    presetName_ = state.getProperty("presetName").toString();
-    presetEdited_ = state.getProperty("presetEdited", false);
-    getUndo().suspend(false);
-    --stateRestoreDepth_;
-
-    if (!loadingSlot_) {
-        session_.copyPropertiesFrom(session, nullptr);
-        engine_.setHostSyncArmed(session_.getProperty("hostSyncArmed", false));
-        for (auto& history : undo_)
-            history.clearUndoHistory();
-        getUndo().detach();
-        const auto current = treeToBlock(makeStateTree());
-        if (abTree.isValid()) {
-            juce::MemoryBlock other;
-            const auto text = abTree.getProperty("other").toString();
-            if (text.isNotEmpty()) {
-                juce::MemoryOutputStream stream(other, false);
-                juce::Base64::convertFromBase64(stream, text);
-            }
-            const int active = static_cast<int>(abTree.getProperty("active", 0)) == 1 ? 1 : 0;
-            ab_.install(active, current, other);
-        } else {
-            ab_.seed(current);
-        }
-        getUndo().attach(*this);
-    }
+    if (!loadingSlot_)
+        lastSession_.onExternalStateRestored();
 }
 
 // Juce plugin entry point
