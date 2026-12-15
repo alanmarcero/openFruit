@@ -174,6 +174,69 @@ void FruitEngine::reset() {
     manualStart_.store(false, std::memory_order_relaxed);
     transportReset_.store(false, std::memory_order_relaxed);
     wasHostPlaying_ = false;
+    sustainDown_.fill(false);
+    for (auto& ch : sustainHeldNotes_) ch.fill(false);
+    channelPitchBendRatio_.fill(1.0);
+}
+
+void FruitEngine::panic() noexcept {
+    for (auto& track : tracks_) {
+        for (auto& voice : track.voices)
+            voice.stop();
+    }
+    previewVoice_.stop();
+    sustainDown_.fill(false);
+    for (auto& ch : sustainHeldNotes_) ch.fill(false);
+    channelPitchBendRatio_.fill(1.0);
+    limiterEnvGain_ = 1.0f;
+}
+
+void FruitEngine::allNotesOff() noexcept {
+    sustainDown_.fill(false);
+    for (auto& ch : sustainHeldNotes_) ch.fill(false);
+    for (auto& track : tracks_) {
+        for (auto& voice : track.voices)
+            if (voice.isPlaying()) voice.noteOff();
+    }
+}
+
+void FruitEngine::setSustain(int channel1to16, bool down) noexcept {
+    const int chIdx = std::clamp(channel1to16, 1, 16) - 1;
+    if (sustainDown_[static_cast<size_t>(chIdx)] == down)
+        return;
+    sustainDown_[static_cast<size_t>(chIdx)] = down;
+    if (!down) {
+        auto& held = sustainHeldNotes_[static_cast<size_t>(chIdx)];
+        for (int note = 0; note < 128; ++note) {
+            if (!held[static_cast<size_t>(note)])
+                continue;
+            held[static_cast<size_t>(note)] = false;
+            handleMidiNoteOff(channel1to16, note);
+        }
+    }
+}
+
+void FruitEngine::setPitchBend(int channel1to16, float semitones) noexcept {
+    const int chIdx = std::clamp(channel1to16, 1, 16) - 1;
+    const double ratio = std::pow(2.0, std::clamp(static_cast<double>(semitones), -24.0, 24.0) / 12.0);
+    channelPitchBendRatio_[static_cast<size_t>(chIdx)] = ratio;
+    const double combined = ratio * masterTuningRatio_;
+    for (auto& track : tracks_) {
+        if (track.midiChannel != channel1to16)
+            continue;
+        for (auto& voice : track.voices)
+            voice.setPitchBendMultiplier(combined);
+    }
+}
+
+void FruitEngine::setMasterTuningRatio(double ratio) noexcept {
+    masterTuningRatio_ = std::clamp(std::isfinite(ratio) ? ratio : 1.0, 0.5, 2.0);
+    for (auto& track : tracks_) {
+        const int chIdx = std::clamp(track.midiChannel, 1, 16) - 1;
+        const double combined = channelPitchBendRatio_[static_cast<size_t>(chIdx)] * masterTuningRatio_;
+        for (auto& voice : track.voices)
+            voice.setPitchBendMultiplier(combined);
+    }
 }
 
 void FruitEngine::setTrackCountMode(TrackCountMode mode) noexcept {
@@ -421,21 +484,34 @@ void FruitEngine::handleMidiNoteOn(int channel1to16, int midiNote, float velocit
         return;
     }
 
+    const int chIdx = channel1to16 - 1;
+    if (midiNote >= 0 && midiNote < 128)
+        sustainHeldNotes_[static_cast<size_t>(chIdx)][static_cast<size_t>(midiNote)] = false;
+
     const int activeTracks = getActiveTrackCount();
     const int semitoneOffset = std::clamp(midiNote - 60, kMinSemitoneTune, kMaxSemitoneTune);
+    const double combinedPitch = channelPitchBendRatio_[static_cast<size_t>(chIdx)] * masterTuningRatio_;
 
     for (int t = 0; t < activeTracks; ++t) {
         auto& track = tracks_[static_cast<size_t>(t)];
         if (track.midiChannel != channel1to16) {
             continue;
         }
-        if (auto sampleToPlay = audioSampleForTrack(t))
+        if (auto sampleToPlay = audioSampleForTrack(t)) {
             track.triggerVoice(sampleToPlay, velocity, semitoneOffset, sampleRate_, {}, midiNote);
+            for (auto& voice : track.voices)
+                voice.setPitchBendMultiplier(combinedPitch);
+        }
     }
 }
 
 void FruitEngine::handleMidiNoteOff(int channel1to16, int midiNote) {
     if (channel1to16 < 1 || channel1to16 > 16 || midiNote < 0 || midiNote > 127) return;
+    const int chIdx = channel1to16 - 1;
+    if (sustainDown_[static_cast<size_t>(chIdx)]) {
+        sustainHeldNotes_[static_cast<size_t>(chIdx)][static_cast<size_t>(midiNote)] = true;
+        return;
+    }
     for (auto& track : tracks_) {
         if (track.midiChannel != channel1to16) continue;
         for (auto& voice : track.voices)
@@ -555,7 +631,8 @@ void FruitEngine::process(float* leftChannel,
                           int numSamples,
                           double bpm,
                           double ppqPosition,
-                          bool isHostPlaying) {
+                          bool isHostPlaying,
+                          TrackOutputChannels trackOutputs) {
     if (leftChannel == nullptr || rightChannel == nullptr || numSamples <= 0) {
         return;
     }
@@ -628,17 +705,31 @@ void FruitEngine::process(float* leftChannel,
     // Render each interval before applying events at its ending sample.
     const auto renderVoices = [&](int start, int end) {
         if (end <= start) return;
+        const int segLen = end - start;
         for (int t = 0; t < activeTracks; ++t) {
             auto& track = tracks_[static_cast<size_t>(t)];
             if (track.mute || (anySolo && !track.solo)) continue;
+            float* busL = trackOutputs.left[static_cast<size_t>(t)];
+            float* busR = trackOutputs.right[static_cast<size_t>(t)];
+            const bool hasMultiOut = (busL != nullptr && busR != nullptr);
+            float* targetL = hasMultiOut ? (busL + start) : (leftChannel + start);
+            float* targetR = hasMultiOut ? (busR + start) : (rightChannel + start);
+            bool rendered = false;
             for (auto& voice : track.voices) {
                 if (!voice.isPlaying() && !voice.hasActiveTail()) continue;
                 voice.updateFilterSettings(track.filterCutoffHz, track.highPassCutoffHz, track.filterResonance, track.filterKeyTrack);
-                voice.renderNextBlock(leftChannel + start, rightChannel + start, end - start);
+                voice.renderNextBlock(targetL, targetR, segLen);
+                rendered = true;
+            }
+            if (hasMultiOut && rendered) {
+                for (int i = 0; i < segLen; ++i) {
+                    leftChannel[start + i] += targetL[i];
+                    rightChannel[start + i] += targetR[i];
+                }
             }
         }
         if (previewVoice_.isPlaying())
-            previewVoice_.renderNextBlock(leftChannel + start, rightChannel + start, end - start);
+            previewVoice_.renderNextBlock(leftChannel + start, rightChannel + start, segLen);
     };
 
     int renderPosition = 0;

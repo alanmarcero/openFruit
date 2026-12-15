@@ -22,6 +22,9 @@ SuiteBar::SuiteBar(std::array<UndoHistory, 2>& undo, AbCompare& ab)
     styleButton(slotB_, "Compare slot B", "Hear compare slot B");
     styleButton(copyAToB_, "Copy A to B", "Copy slot A into slot B");
     styleButton(copyBToA_, "Copy B to A", "Copy slot B into slot A");
+    styleButton(libraryButton_, "Patch Library", "Open multi-bank Patch Library (tags, playlists, favorites, import/export)");
+    styleButton(settingsButton_, "Extended Settings", "Open Audio, MIDI, Tuning, and Interface Settings");
+    styleButton(panicButton_, "MIDI Panic", "MIDI Panic: stop all playing voices and clear performance CCs");
     styleButton(presetsButton_, "Presets", "Browse factory and saved kits");
     styleButton(previousPreset_, "Previous preset", "Previous preset");
     styleButton(nextPreset_, "Next preset", "Next preset");
@@ -36,12 +39,16 @@ SuiteBar::SuiteBar(std::array<UndoHistory, 2>& undo, AbCompare& ab)
     slotB_.onClick = [this] { if (onSelectSlot) onSelectSlot(1); };
     copyAToB_.onClick = [this] { if (onCopySlot) onCopySlot(0, 1); };
     copyBToA_.onClick = [this] { if (onCopySlot) onCopySlot(1, 0); };
+    libraryButton_.onClick = [this] { if (onShowLibrary) onShowLibrary(); };
+    settingsButton_.onClick = [this] { if (onShowSettings) onShowSettings(); };
+    panicButton_.onClick = [this] { if (onPanic) onPanic(); };
     presetsButton_.onClick = [this] { if (onShowPresets) onShowPresets(); };
     previousPreset_.onClick = [this] { if (onStepPreset) onStepPreset(-1); };
     nextPreset_.onClick = [this] { if (onStepPreset) onStepPreset(1); };
 
-    for (auto* button : { &undoButton_, &redoButton_, &slotA_, &slotB_, &copyAToB_, &copyBToA_, &presetsButton_,
-                          &previousPreset_, &nextPreset_ })
+    for (auto* button : { &undoButton_, &redoButton_, &slotA_, &slotB_, &copyAToB_, &copyBToA_,
+                          &libraryButton_, &settingsButton_, &panicButton_,
+                          &presetsButton_, &previousPreset_, &nextPreset_ })
         addAndMakeVisible(button);
     refresh();
 }
@@ -99,6 +106,10 @@ void SuiteBar::resized() {
     place(slotB_, 44);
     place(copyAToB_, 58);
     place(copyBToA_, 58);
+    row.removeFromLeft(8);
+    place(libraryButton_, 74);
+    place(settingsButton_, 64);
+    place(panicButton_, 64);
     presetsButton_.setBounds(row.removeFromRight(90).reduced(2, 0));
     nextPreset_.setBounds(row.removeFromRight(44).reduced(2, 0));
     presetName_.setBounds(row.removeFromRight(240));

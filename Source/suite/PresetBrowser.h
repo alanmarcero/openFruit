@@ -45,6 +45,7 @@ private:
     juce::TextButton rename_ { "Rename" };
     juce::TextButton remove_ { "Delete" };
     juce::Label status_;
+    juce::TextButton favsOnly_ { "Favs" };
     juce::Button* confirming_ = nullptr;
 };
 

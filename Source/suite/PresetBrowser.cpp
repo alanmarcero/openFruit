@@ -89,6 +89,11 @@ PresetBrowser::PresetBrowser(PresetLibrary& library)
         addAndMakeVisible(button);
     status_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(status_);
+    favsOnly_.setTitle("Favorites only");
+    favsOnly_.setTooltip("Show only starred favorite kits");
+    favsOnly_.setClickingTogglesState(true);
+    favsOnly_.onClick = [this] { refreshList(); };
+    addAndMakeVisible(favsOnly_);
     refreshList();
 }
 
@@ -115,7 +120,7 @@ void PresetBrowser::refreshList() {
     const auto selected = list_.getSelectedRow() >= 0 && list_.getSelectedRow() < static_cast<int>(entries_.size())
         ? entries_[static_cast<size_t>(list_.getSelectedRow())].name
         : juce::String();
-    entries_ = library_.list(search_.getText());
+    entries_ = library_.list(search_.getText(), favsOnly_.getToggleState());
     list_.updateContent();
     for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
         if (entries_[static_cast<size_t>(i)].name == selected) {
@@ -245,7 +250,10 @@ void PresetBrowser::paint(juce::Graphics& g) {
 
 void PresetBrowser::resized() {
     auto area = getLocalBounds().reduced(10, 8);
-    search_.setBounds(area.removeFromTop(28));
+    auto topRow = area.removeFromTop(36);
+    favsOnly_.setBounds(topRow.removeFromRight(62));
+    topRow.removeFromRight(6);
+    search_.setBounds(topRow.reduced(0, 4));
     area.removeFromTop(6);
     auto buttons = area.removeFromBottom(36);
     status_.setBounds(area.removeFromBottom(18));

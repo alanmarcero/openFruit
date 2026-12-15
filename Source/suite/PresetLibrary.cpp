@@ -84,7 +84,7 @@ void PresetLibrary::writeFavorite(bool factory, const juce::String& name, bool f
     file.replaceWithText(lines.joinIntoString("\n"));
 }
 
-std::vector<PresetEntry> PresetLibrary::list(const juce::String& search) const {
+std::vector<PresetEntry> PresetLibrary::list(const juce::String& search, bool favoritesOnly) const {
     std::vector<PresetEntry> entries;
     const auto matches = [&](const juce::String& name) {
         return search.trim().isEmpty() || name.containsIgnoreCase(search.trim());
@@ -93,10 +93,13 @@ std::vector<PresetEntry> PresetLibrary::list(const juce::String& search) const {
     for (const auto& preset : factory_) {
         if (!matches(preset.first))
             continue;
+        const bool fav = isFavorite(true, preset.first);
+        if (favoritesOnly && !fav)
+            continue;
         PresetEntry entry;
         entry.name = preset.first;
         entry.factory = true;
-        entry.favorite = isFavorite(true, preset.first);
+        entry.favorite = fav;
         entries.push_back(entry);
     }
 
@@ -105,10 +108,13 @@ std::vector<PresetEntry> PresetLibrary::list(const juce::String& search) const {
             const auto name = file.getFileNameWithoutExtension();
             if (name.isEmpty() || !matches(name))
                 continue;
+            const bool fav = isFavorite(false, name);
+            if (favoritesOnly && !fav)
+                continue;
             PresetEntry entry;
             entry.name = name;
             entry.factory = false;
-            entry.favorite = isFavorite(false, name);
+            entry.favorite = fav;
             entry.file = file;
             entries.push_back(entry);
         }
@@ -121,6 +127,34 @@ std::vector<PresetEntry> PresetLibrary::list(const juce::String& search) const {
             return left.factory;
         return left.name.compareIgnoreCase(right.name) < 0;
     });
+    return entries;
+}
+
+std::vector<PresetEntry> PresetLibrary::programList() const {
+    std::vector<PresetEntry> entries;
+    entries.reserve(factory_.size());
+    for (const auto& preset : factory_) {
+        PresetEntry entry;
+        entry.name = preset.first;
+        entry.factory = true;
+        entry.favorite = isFavorite(true, preset.first);
+        entries.push_back(std::move(entry));
+    }
+    if (directory_.isDirectory()) {
+        auto files = directory_.findChildFiles(juce::File::findFiles, false, "*" + juce::String(kExtension));
+        files.sort();
+        for (const auto& file : files) {
+            const auto name = file.getFileNameWithoutExtension();
+            if (name.isEmpty())
+                continue;
+            PresetEntry entry;
+            entry.name = name;
+            entry.factory = false;
+            entry.favorite = isFavorite(false, name);
+            entry.file = file;
+            entries.push_back(std::move(entry));
+        }
+    }
     return entries;
 }
 

@@ -56,10 +56,17 @@ OpenFruitAudioProcessorEditor::OpenFruitAudioProcessorEditor(OpenFruitAudioProce
     addAndMakeVisible(presetBrowser_);
     presetBrowser_.setVisible(false);
     addAndMakeVisible(trackerPanel_);
+    addAndMakeVisible(hoverInfoBar_);
+    hoverInfoBar_.setVisible(processorRef_.extendedSettings().hoverBarEnabled);
 
     suiteBar_.onSelectSlot = [this](int slot) { processorRef_.selectAbSlot(slot); };
     suiteBar_.onCopySlot = [this](int from, int to) { processorRef_.copyAbSlot(from, to); };
+    suiteBar_.onShowLibrary = [this] { togglePatchLibrary(); };
+    suiteBar_.onShowSettings = [this] { toggleExtendedSettings(); };
+    suiteBar_.onPanic = [this] { processorRef_.triggerPanic(); };
     suiteBar_.onShowPresets = [this] {
+        if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+        if (settingsDialog_ != nullptr) settingsDialog_->setVisible(false);
         presetBrowser_.setVisible(!presetBrowser_.isVisible());
         if (presetBrowser_.isVisible()) {
             presetBrowser_.refreshList();
@@ -95,7 +102,8 @@ OpenFruitAudioProcessorEditor::OpenFruitAudioProcessorEditor(OpenFruitAudioProce
         showPatternMenu(target, page, 0, openfruit::core::kMaxTracks);
     };
 
-    setWantsKeyboardFocus(true);
+    setWantsKeyboardFocus(processorRef_.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+                          || processorRef_.extendedSettings().qwertyCaptureEnabled);
 
     trackerPanel_.setVisibleTrackCount(processorRef_.getEngine().getActiveTrackCount());
     timerCallback();
@@ -117,6 +125,8 @@ OpenFruitAudioProcessorEditor::~OpenFruitAudioProcessorEditor() {
 }
 
 void OpenFruitAudioProcessorEditor::timerCallback() {
+    processorRef_.servicePendingMidiProgram();
+    updateHoverInfo();
     headerPanel_.updateFromParameters();
     const auto refresh = [this](auto&& self, juce::Component& control) -> void {
         if (!control.isVisible()) return;
@@ -188,11 +198,185 @@ void OpenFruitAudioProcessorEditor::showPatternMenu(juce::Component& target, ope
         });
 }
 
+bool OpenFruitAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files) {
+    for (const auto& path : files) {
+        const auto ext = juce::File(path).getFileExtension().toLowerCase();
+        if (ext == ".preset" || ext == ".xml" || ext == ".fxp" || ext == ".zip")
+            return true;
+    }
+    return false;
+}
+
+void OpenFruitAudioProcessorEditor::filesDropped(const juce::StringArray& files, int, int) {
+    for (const auto& path : files) {
+        if (processorRef_.importPatchFile(juce::File(path))) {
+            headerPanel_.updateFromParameters();
+            trackerPanel_.updateFromEngine();
+            suiteBar_.setPreset(processorRef_.getPresetName(), processorRef_.isPresetEdited());
+            if (patchBrowser_ != nullptr)
+                patchBrowser_->reload();
+        }
+    }
+}
+
+void OpenFruitAudioProcessorEditor::updateHoverInfo() {
+    if (!hoverInfoBar_.isVisible())
+        return;
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    if (under == nullptr || !isParentOf(under)) {
+        hoverInfoBar_.clearInfo();
+        return;
+    }
+    for (auto* c = under; c != nullptr && c != this; c = c->getParentComponent()) {
+        const auto id = c->getComponentID();
+        if (id.isNotEmpty()) {
+            if (auto* param = processorRef_.getAPVTS().getParameter(id)) {
+                const float val = processorRef_.midiCc().valueFor(id);
+                const auto formatted = param->getText(param->convertTo0to1(val), 48);
+                const int cc = processorRef_.midiCc().assignment(id);
+                const bool locked = processorRef_.isParamLocked(id);
+                juce::String tip;
+                if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c))
+                    tip = tc->getTooltip();
+                hoverInfoBar_.setInfo(param->getName(64), formatted, cc, locked, false, tip);
+                return;
+            }
+        }
+        if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c); tc != nullptr && tc->getTooltip().isNotEmpty()) {
+            const auto title = c->getTitle().isNotEmpty() ? c->getTitle() : c->getName();
+            hoverInfoBar_.setInfo(title, {}, -1, false, false, tc->getTooltip());
+            return;
+        }
+    }
+    hoverInfoBar_.clearInfo();
+}
+
+void OpenFruitAudioProcessorEditor::togglePatchLibrary() {
+    presetBrowser_.setVisible(false);
+    if (settingsDialog_ != nullptr) settingsDialog_->setVisible(false);
+    if (patchBrowser_ == nullptr) {
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord& rec) {
+            processorRef_.loadPatchRecord(rec);
+            headerPanel_.updateFromParameters();
+            trackerPanel_.updateFromEngine();
+            suiteBar_.setPreset(processorRef_.getPresetName(), processorRef_.isPresetEdited());
+        };
+        cb.onAutoAudition = [this] { processorRef_.getEngine().triggerTrackManual(0, 0.9f, 0); };
+        cb.onSavePatch = [this](const juce::String& name, const juce::String& bankId) {
+            processorRef_.saveCurrentPatchToUserBank(name, bankId);
+            suiteBar_.setPreset(processorRef_.getPresetName(), processorRef_.isPresetEdited());
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onSavePatchAs = cb.onSavePatch;
+        cb.onRevertPatch = [this] {
+            processorRef_.revertToSavedPatch();
+            headerPanel_.updateFromParameters();
+            trackerPanel_.updateFromEngine();
+        };
+        cb.onInitPatch = [this] {
+            processorRef_.initPatch();
+            headerPanel_.updateFromParameters();
+            trackerPanel_.updateFromEngine();
+        };
+        cb.onMutatePatch = [this](float amt) {
+            processorRef_.mutateCurrentPatch(amt);
+            headerPanel_.updateFromParameters();
+            trackerPanel_.updateFromEngine();
+        };
+        cb.onCopyPatch = [this] { processorRef_.copyPatchToClipboard(); };
+        cb.onPastePatch = [this] {
+            processorRef_.pastePatchFromClipboard();
+            headerPanel_.updateFromParameters();
+            trackerPanel_.updateFromEngine();
+        };
+        cb.onImportFiles = [this] {
+            fileChooser_ = std::make_unique<juce::FileChooser>("Import openFruit Kits / Pack", juce::File(), "*.preset;*.xml;*.fxp;*.zip");
+            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::canSelectMultipleItems,
+                [this](const juce::FileChooser& fc) {
+                    for (const auto& f : fc.getResults()) processorRef_.importPatchFile(f);
+                    headerPanel_.updateFromParameters();
+                    trackerPanel_.updateFromEngine();
+                    if (patchBrowser_ != nullptr) patchBrowser_->reload();
+                });
+        };
+        cb.onExportZip = [this] {
+            fileChooser_ = std::make_unique<juce::FileChooser>("Export openFruit Kit Pack (.zip)", juce::File(), "*.zip");
+            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser& fc) {
+                    const auto dest = fc.getResult();
+                    if (dest != juce::File()) processorRef_.exportPatchPackZip(dest);
+                });
+        };
+        cb.onCreateUserBank = [this](const juce::String& n) {
+            processorRef_.createUserPatchBank(n);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) {
+            processorRef_.renameUserPatchBank(id, n);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onDuplicateUserBank = [this](const juce::String& id) {
+            processorRef_.duplicateUserPatchBank(id);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onDeleteUserBank = [this](const juce::String& id) {
+            processorRef_.deleteUserPatchBank(id);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onClose = [this] { resized(); };
+        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processorRef_.patchManager(), std::move(cb));
+        addChildComponent(*patchBrowser_);
+    }
+    const bool show = !patchBrowser_->isVisible();
+    if (show) {
+        processorRef_.rebuildPatchManagerBanks();
+        patchBrowser_->reload();
+    }
+    patchBrowser_->setVisible(show);
+    if (show) patchBrowser_->toFront(true);
+    resized();
+}
+
+void OpenFruitAudioProcessorEditor::toggleExtendedSettings() {
+    presetBrowser_.setVisible(false);
+    if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+    if (settingsDialog_ == nullptr) {
+        suite::HardwareRomInfo hw;
+        hw.isHardwareEmulator = false;
+        suite::ExtendedSettingsDialog::Callbacks cb;
+        cb.onSettingsChanged = [this](const suite::ExtendedSettings& s) {
+            processorRef_.applyExtendedSettings(s);
+            setWantsKeyboardFocus(processorRef_.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+                                  || s.qwertyCaptureEnabled);
+            hoverInfoBar_.setVisible(s.hoverBarEnabled);
+            resized();
+        };
+        cb.onSaveCcProfile = [this](const juce::File& f) { processorRef_.midiCc().saveProfile(f); };
+        cb.onLoadCcProfile = [this](const juce::File& f) { processorRef_.midiCc().loadProfile(f); };
+        cb.onSaveDefaults = [this] { processorRef_.extendedSettings().saveDefaults("openFruit"); };
+        cb.onClose = [this] { resized(); };
+        settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
+            processorRef_.extendedSettings(), &processorRef_.midiCc(), &processorRef_.mtsClient(), hw, std::move(cb), "openFruit");
+        addChildComponent(*settingsDialog_);
+    }
+    const bool show = !settingsDialog_->isVisible();
+    settingsDialog_->setVisible(show);
+    if (show) settingsDialog_->toFront(true);
+    resized();
+}
+
 bool OpenFruitAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
-    if (key == juce::KeyPress::escapeKey && presetBrowser_.isVisible()) {
-        presetBrowser_.setVisible(false);
-        resized();
-        return true;
+    if (key == juce::KeyPress::escapeKey) {
+        bool closed = false;
+        if (presetBrowser_.isVisible()) { presetBrowser_.setVisible(false); closed = true; }
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) { patchBrowser_->setVisible(false); closed = true; }
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) { settingsDialog_->setVisible(false); closed = true; }
+        if (closed) {
+            resized();
+            return true;
+        }
     }
     return processorRef_.getUndo().keyPressed(key);
 }
@@ -204,7 +388,17 @@ void OpenFruitAudioProcessorEditor::resized() {
     auto bounds = getLocalBounds();
     headerPanel_.setBounds(bounds.removeFromTop(headerPanel_.arrangementVisible() ? 206 : 142));
     suiteBar_.setBounds(bounds.removeFromTop(56).reduced(10, 4));
+    if (hoverInfoBar_.isVisible())
+        hoverInfoBar_.setBounds(bounds.removeFromBottom(18).reduced(10, 0));
     trackerPanel_.setBounds(bounds);
     if (presetBrowser_.isVisible())
-        presetBrowser_.setBounds(getWidth() - 360, suiteBar_.getBottom() + 8, 340, 300);
+        presetBrowser_.setBounds(getWidth() - 360, suiteBar_.getBottom() + 8, 340, 320);
+    if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+        patchBrowser_->setBounds(getLocalBounds().withTrimmedTop(suiteBar_.getBottom() + 4).reduced(16));
+        patchBrowser_->toFront(false);
+    }
+    if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+        settingsDialog_->setBounds(getLocalBounds().withTrimmedTop(suiteBar_.getBottom() + 4).reduced(24));
+        settingsDialog_->toFront(false);
+    }
 }

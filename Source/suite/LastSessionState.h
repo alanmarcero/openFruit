@@ -44,10 +44,24 @@ public:
         LastSessionState *owner_ = nullptr;
     };
 
+    static bool isPluginHelperProcess()
+    {
+        const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                             .getFileNameWithoutExtension()
+                             .toLowerCase();
+        return exe.contains("vst3_helper")
+            || exe.contains("manifest")
+            || exe.contains("pluginval")
+            || exe.contains("auval")
+            || exe.contains("auvaltool")
+            || exe.contains("scanner");
+    }
+
     LastSessionState(juce::AudioProcessor &processor, juce::String pluginFolderName)
         : processor_(processor),
           pluginFolderName_(std::move(pluginFolderName)),
-          enabled_(processor.wrapperType != juce::AudioProcessor::wrapperType_Undefined)
+          enabled_(processor.wrapperType != juce::AudioProcessor::wrapperType_Undefined
+                   && !isPluginHelperProcess())
     {
     }
 
@@ -135,6 +149,10 @@ public:
         if (!file.existsAsFile())
             return false;
 
+        juce::InterProcessLock fileLock("OpenAM_LastSession_" + pluginFolderName_);
+        if (!fileLock.enter(500))
+            return false;
+
         juce::MemoryBlock data;
         if (!file.loadFileAsData(data) || data.getSize() == 0)
             return false;
@@ -173,6 +191,9 @@ public:
 
         const auto file = storageFile();
         file.getParentDirectory().createDirectory();
+        juce::InterProcessLock fileLock("OpenAM_LastSession_" + pluginFolderName_);
+        if (!fileLock.enter(500))
+            return;
         juce::TemporaryFile tmp(file);
         if (tmp.getFile().replaceWithData(data.getData(), data.getSize()))
             tmp.overwriteTargetFileWithTemporary();

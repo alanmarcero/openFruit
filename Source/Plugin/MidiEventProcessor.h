@@ -5,6 +5,21 @@
 
 namespace openfruit::plugin {
 
+struct MidiBlockOptions {
+    int midiChannelFilter = 0; // 0=Omni, 1..16
+    float velocityCurve = 0.0f;
+    float pitchBendRangeSemitones = 2.0f;
+    bool sustainInverted = false;
+    bool ignoreProgramChange = false;
+    int scaleLockRoot = 0;
+    int scaleLockType = 0;
+    core::TrackOutputChannels trackOutputs{};
+    bool (*isCcMapped)(void*, int) = nullptr;
+    void (*onResetAllControllers)(void*) = nullptr;
+    void (*onProgramChange)(void*, int) = nullptr;
+    void (*onBankSelect)(void*, int, int) = nullptr;
+};
+
 void processMidiBlock(core::FruitEngine& engine,
                       const juce::MidiBuffer& midiMessages,
                       float* left,
@@ -15,6 +30,7 @@ void processMidiBlock(core::FruitEngine& engine,
                       bool isHostPlaying,
                       double sampleRate,
                       void* ccContext = nullptr,
-                      void (*handleCc)(void*, int, int) = nullptr);
+                      void (*handleCc)(void*, int, int) = nullptr,
+                      const MidiBlockOptions& options = {});
 
 } // namespace openfruit::plugin

@@ -130,6 +130,11 @@ struct TrackState {
                       int midiNote = -1);
 };
 
+struct TrackOutputChannels {
+    std::array<float*, kMaxTracks> left{};
+    std::array<float*, kMaxTracks> right{};
+};
+
 class FruitEngine {
 public:
     FruitEngine();
@@ -137,6 +142,8 @@ public:
 
     void prepare(double sampleRate, int maxBlockSize);
     void reset();
+    void panic() noexcept;
+    void allNotesOff() noexcept;
 
     // Process audio block and MIDI input
     void process(float* leftChannel,
@@ -144,11 +151,15 @@ public:
                  int numSamples,
                  double bpm,
                  double ppqPosition,
-                 bool isHostPlaying);
+                 bool isHostPlaying,
+                 TrackOutputChannels trackOutputs = {});
 
     // Manual or MIDI note triggers
     void handleMidiNoteOn(int channel1to16, int midiNote, float velocity);
     void handleMidiNoteOff(int channel1to16, int midiNote);
+    void setSustain(int channel1to16, bool down) noexcept;
+    void setPitchBend(int channel1to16, float semitones) noexcept;
+    void setMasterTuningRatio(double ratio) noexcept;
     void triggerTrackManual(int trackIndex, float velocity = 0.85f, int semitoneOffset = 0);
 
     // Track Configuration
@@ -276,6 +287,14 @@ private:
     std::array<AtomicShared<const AudioSampleBuffer>, kMaxTracks> liveAudition_;
     AtomicShared<const PatternSnapshot> pattern_;
     int patternBatch_ = 0;
+
+    std::array<bool, 16> sustainDown_{};
+    std::array<std::array<bool, 128>, 16> sustainHeldNotes_{};
+    std::array<double, 16> channelPitchBendRatio_{
+        1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
+    };
+    double masterTuningRatio_ = 1.0;
 
     static constexpr int kManualQueue = 64;
     std::array<ManualHit, kManualQueue> manualQueue_ {};

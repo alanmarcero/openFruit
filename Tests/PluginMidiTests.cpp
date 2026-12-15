@@ -93,3 +93,105 @@ TEST_CASE("Assigned CC controls a track at its sample offset and survives kit re
     CHECK(processor.midiCc().assignment(id) == -1);
     CHECK(stateChanges.count == 1);
 }
+
+TEST_CASE("OpenFruit exposes real factory/user programs, handles CC 120/121/123, Pitch Bend, Sustain, PC Ignore, and Multi-Out", "[plugin][midi][suite]") {
+    juce::ScopedJuceInitialiser_GUI juce;
+    OpenFruitAudioProcessor processor;
+    REQUIRE(processor.getNumPrograms() >= 5);
+    CHECK(processor.getProgramName(0) == "Citrus");
+    processor.setCurrentProgram(1);
+    CHECK(processor.getCurrentProgram() == 1);
+    CHECK(processor.getPresetName() == "Blank");
+    processor.setCurrentProgram(0);
+    CHECK(processor.getCurrentProgram() == 0);
+    CHECK(processor.getPresetName() == "Citrus");
+
+    processor.prepareToPlay(8000.0, 256);
+    auto sample = std::make_shared<openfruit::core::AudioSampleBuffer>();
+    sample->sampleRate = 8000.0;
+    sample->numChannels = 1;
+    sample->numSamples = 4096;
+    sample->channels = { std::vector<float>(4096, 0.8f) };
+    sample->isLoaded = true;
+    processor.getEngine().loadSampleForTrack(0, sample);
+    processor.getEngine().getTrack(0).amplitudeReleaseSeconds = 0.01f;
+
+    // CC 121 clears performance overrides.
+    const auto muteId = openfruit::params::trackMuteId(0);
+    processor.midiCc().assignCc(muteId, 11);
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 0);
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.midiCc().overrideFor(muteId).has_value());
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+    processor.processBlock(audio, midi);
+    CHECK_FALSE(processor.midiCc().overrideFor(muteId).has_value());
+
+    // CC 120 hard-silences active voice immediately.
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    processor.processBlock(audio, midi);
+    REQUIRE(audio.getMagnitude(0, 0, 256) > 0.1f);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 0, 256) < 1e-5f);
+
+    // Sustain (CC 64) holds note across noteOff until released.
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 32);
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 128, 128) > 0.1f);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+    processor.processBlock(audio, midi);
+    midi.clear();
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 128, 128) < 0.05f);
+
+    // Program Change honors Ignore PC + ExtendedSettings round-trip.
+    auto ext = processor.extendedSettings();
+    ext.rt.ignoreProgramChange = false;
+    ext.rt.pitchBendRangeOverride = 5;
+    ext.rt.masterTuneA4Hz = 432.0;
+    processor.applyExtendedSettings(ext);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::programChange(1, 1), 0);
+    processor.processBlock(audio, midi);
+    processor.servicePendingMidiProgram();
+    CHECK(processor.getCurrentProgram() == 1);
+
+    ext.rt.ignoreProgramChange = true;
+    processor.applyExtendedSettings(ext);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::programChange(1, 0), 0);
+    processor.processBlock(audio, midi);
+    processor.servicePendingMidiProgram();
+    CHECK(processor.getCurrentProgram() == 1);
+
+    juce::MemoryBlock state;
+    processor.getStateInformation(state);
+    OpenFruitAudioProcessor restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(restored.extendedSettings().rt.ignoreProgramChange == true);
+    CHECK(restored.extendedSettings().rt.pitchBendRangeOverride == 5);
+    CHECK(restored.extendedSettings().rt.masterTuneA4Hz == 432.0);
+
+    // Multi-output track routing routes track 0 cleanly into aux bus 1.
+    std::vector<float> mainL(128, 0.0f), mainR(128, 0.0f), t0L(128, 0.0f), t0R(128, 0.0f);
+    openfruit::core::TrackOutputChannels outs;
+    outs.left[0] = t0L.data();
+    outs.right[0] = t0R.data();
+    openfruit::core::FruitEngine multiEngine;
+    multiEngine.prepare(8000.0, 128);
+    multiEngine.loadSampleForTrack(0, sample);
+    multiEngine.handleMidiNoteOn(1, 60, 1.0f);
+    multiEngine.process(mainL.data(), mainR.data(), 128, 120.0, 0.0, false, outs);
+    float peakAux = 0.0f;
+    for (float s : t0L) peakAux = std::max(peakAux, std::abs(s));
+    CHECK(peakAux > 0.1f);
+}

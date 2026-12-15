@@ -42,6 +42,11 @@ void addParamLockMenuItems(juce::PopupMenu& menu, juce::AudioProcessorValueTreeS
         processor->midiCc().addValueMenuItems(valueMenu, paramId, *valueMenuValues);
         menu.addSubMenu("Value", valueMenu);
     }
+    menu.addSeparator();
+    menu.addItem(30001, "Reset to Default");
+    menu.addItem(30002, "Enter Value...");
+    menu.addItem(30003, "Copy Value");
+    menu.addItem(30004, "Paste Value");
 }
 
 void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValueTreeState& apvts,
@@ -54,6 +59,22 @@ void handleParamLockMenuResult(juce::Component& target, juce::AudioProcessorValu
         return;
     if (valueMenuValues != nullptr && processor->midiCc().applyValueMenuItem(paramId, result, *valueMenuValues))
         return;
+    if (result == 30001) {
+        processor->midiCc().resetParamToDefault(paramId);
+        return;
+    }
+    if (result == 30002) {
+        processor->midiCc().promptDirectValueEntry(paramId, target);
+        return;
+    }
+    if (result == 30003) {
+        processor->midiCc().copyParamValue(paramId);
+        return;
+    }
+    if (result == 30004) {
+        processor->midiCc().pasteParamValue(paramId);
+        return;
+    }
     if (result == lockItemId) {
         processor->setParamLocked(paramId, !processor->isParamLocked(paramId));
     }

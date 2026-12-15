@@ -24,7 +24,8 @@ public:
     void setDirectory(juce::File directory);
 
     [[nodiscard]] const juce::File& directory() const noexcept { return directory_; }
-    [[nodiscard]] std::vector<PresetEntry> list(const juce::String& search = {}) const;
+    [[nodiscard]] std::vector<PresetEntry> list(const juce::String& search = {}, bool favoritesOnly = false) const;
+    [[nodiscard]] std::vector<PresetEntry> programList() const;
     [[nodiscard]] bool exists(const juce::String& name) const;
 
     bool save(const juce::String& name, const juce::MemoryBlock& state, juce::String& error);
