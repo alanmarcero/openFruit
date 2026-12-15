@@ -14,7 +14,10 @@ AnalysisQueue::~AnalysisQueue() {
 }
 
 void AnalysisQueue::stop() {
-    shouldStop_ = true;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        shouldStop_ = true;
+    }
     cv_.notify_all();
     if (workerThread_.joinable()) {
         workerThread_.join();

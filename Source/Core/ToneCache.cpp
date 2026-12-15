@@ -25,6 +25,28 @@ std::string escapeString(const std::string& input) {
     return out;
 }
 
+std::string unescapeString(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == '\\' && i + 1 < input.size()) {
+            const char next = input[++i];
+            if (next == '\\') out += '\\';
+            else if (next == '"') out += '"';
+            else if (next == 'n') out += '\n';
+            else if (next == 'r') out += '\r';
+            else if (next == 't') out += '\t';
+            else {
+                out += '\\';
+                out += next;
+            }
+        } else {
+            out += input[i];
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 std::string ToneCache::makeKey(const std::string& filePath, int64_t modTime, int64_t fileSize) {
@@ -115,6 +137,13 @@ bool ToneCache::saveToFile(const std::string& filePath) const {
 }
 
 bool ToneCache::loadFromFile(const std::string& filePath) {
+    std::error_code ec;
+    const auto fileSizeBytes = std::filesystem::file_size(filePath, ec);
+    constexpr uintmax_t kMaxCacheFileBytes = 64u * 1024u * 1024u;
+    if (!ec && fileSizeBytes > kMaxCacheFileBytes) {
+        return false;
+    }
+
     std::ifstream in(filePath);
     if (!in.is_open()) {
         return false;
@@ -130,12 +159,12 @@ bool ToneCache::loadFromFile(const std::string& filePath) {
 
     std::string line;
     while (std::getline(in, line)) {
-        if (line.empty() || line[0] == '#') {
+        if (line.empty() || line[0] == '#' || line.size() > 65536) {
             continue;
         }
 
         std::stringstream ss(line);
-        std::string rawPath;
+        std::string escapedPath;
         int64_t modTime = 0;
         int64_t fileSize = 0;
         double freq = 0.0;
@@ -148,7 +177,7 @@ bool ToneCache::loadFromFile(const std::string& filePath) {
         float rms = 0.0f;
         int hasToneInt = 0;
 
-        if (std::getline(ss, rawPath, '\t') &&
+        if (std::getline(ss, escapedPath, '\t') &&
             (ss >> modTime) &&
             (ss >> fileSize) &&
             (ss >> freq) &&
@@ -161,6 +190,7 @@ bool ToneCache::loadFromFile(const std::string& filePath) {
             (ss >> rms) &&
             (ss >> hasToneInt)) {
 
+            const std::string rawPath = unescapeString(escapedPath);
             ToneAnalysisResult res{};
             res.dominantFrequencyHz = freq;
             res.noteName = noteName;
