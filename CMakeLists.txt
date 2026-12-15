@@ -16,6 +16,7 @@ option(OF_BUILD_TESTS "Build the unit tests" ON)
 option(OF_BUILD_TOOLS "Build developer tools" OFF)
 
 include(FetchContent)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../openClapper/build/_deps/juce-src/CMakeLists.txt")
     FetchContent_Declare(juce
@@ -67,7 +68,7 @@ if(OF_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
         IS_MIDI_EFFECT FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         COPY_PLUGIN_AFTER_BUILD FALSE)
 
     target_sources(OpenFruit PRIVATE
@@ -110,6 +111,11 @@ if(OF_BUILD_PLUGIN)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
+
+    openam_configure_audio_drivers(OpenFruit)
+    openam_attach_low_latency_standalone(OpenFruit "${CMAKE_CURRENT_SOURCE_DIR}/Source/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenFruit "com.alanmarcero.openfruit" "instrument" "drum" "sampler")
+    openam_sign_macos_bundles(OpenFruit)
 
     if(OF_BUILD_TOOLS)
         add_executable(render_ui_snapshot
@@ -191,7 +197,7 @@ if(OF_BUILD_TESTS)
 
     target_include_directories(openfruit_tests PRIVATE Tests Source Source/Plugin Source/Core)
     target_compile_definitions(openfruit_tests PRIVATE JucePlugin_VersionString="${PROJECT_VERSION}")
-    target_link_libraries(openfruit_tests PRIVATE openfruit_core FruitAssets juce::juce_audio_processors Catch2::Catch2WithMain)
+    target_link_libraries(openfruit_tests PRIVATE openfruit_core FruitAssets juce::juce_audio_processors juce::juce_audio_utils juce::juce_gui_extra Catch2::Catch2WithMain)
 
     enable_testing()
     include(Catch)

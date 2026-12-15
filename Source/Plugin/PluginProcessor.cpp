@@ -34,7 +34,16 @@ private:
 };
 
 OpenFruitAudioProcessor::OpenFruitAudioProcessor()
-    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor(BusesProperties()
+          .withOutput("Output", juce::AudioChannelSet::stereo(), true)
+          .withOutput("Track 1", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 2", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 3", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 4", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 5", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 6", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 7", juce::AudioChannelSet::stereo(), false)
+          .withOutput("Track 8", juce::AudioChannelSet::stereo(), false)),
       apvts_(*this, nullptr, "Parameters", openfruit::params::createParameterLayout()) {
 
     namespace params = openfruit::params;
@@ -88,13 +97,28 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
             }
     engine_.endPatternBatch();
 
+    (void)suite::StandaloneAudioBridge::instance();
+    userBanksRoot_ = presets_.directory().getSiblingFile("UserBanks");
+    midiCc_.setLockCallbacks(
+        [this](const juce::String& id) { return isParamLocked(id); },
+        [this](const juce::String& id, bool locked) { setParamLocked(id, locked); });
+    if (wrapperType != wrapperType_Undefined) {
+        extSettings_.loadDefaults("openFruit");
+        patchManager_.loadDatabase();
+    }
+    rtSettings_.publish(extSettings_.rt);
+
     syncParametersToEngine();
     buildFactoryPresets();
-    ab_.seed(treeToBlock(makeStateTree()));
+    rebuildPatchManagerBanks();
+    lastLoadedBlock_ = treeToBlock(makeStateTree());
+    ab_.seed(lastLoadedBlock_);
     for (auto& history : undo_)
         history.onEdit = [this] { markEdited(); };
     getUndo().attach(*this);
     lastSession_.initialize();
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        startTimerHz(30);
 }
 
 void OpenFruitAudioProcessor::loadFactoryKit(bool legacy) {
@@ -110,12 +134,338 @@ void OpenFruitAudioProcessor::loadFactoryKit(bool legacy) {
 }
 
 OpenFruitAudioProcessor::~OpenFruitAudioProcessor() {
+    stopTimer();
     lastSession_.shutdown();
     if (wrapperType != wrapperType_Undefined)
         toneCache_.saveToFile(openfruit::core::ToneCache::getDefaultCachePath());
     if (analysisQueue_) {
         analysisQueue_->stop();
     }
+}
+
+void OpenFruitAudioProcessor::timerCallback() {
+    servicePendingMidiProgram();
+}
+
+void OpenFruitAudioProcessor::triggerPanic() noexcept {
+    panicPending_.store(true, std::memory_order_release);
+}
+
+void OpenFruitAudioProcessor::servicePendingMidiProgram() {
+    const int prog = pendingMidiProgram_.exchange(-1, std::memory_order_acq_rel);
+    if (prog >= 0 && prog < getNumPrograms())
+        setCurrentProgram(prog);
+}
+
+int OpenFruitAudioProcessor::getNumPrograms() {
+    return std::max(1, static_cast<int>(presets_.programList().size()));
+}
+
+const juce::String OpenFruitAudioProcessor::getProgramName(int index) {
+    const auto list = presets_.programList();
+    if (index >= 0 && index < static_cast<int>(list.size()))
+        return list[static_cast<size_t>(index)].name;
+    return {};
+}
+
+void OpenFruitAudioProcessor::setCurrentProgram(int index) {
+    const auto list = presets_.programList();
+    if (index < 0 || index >= static_cast<int>(list.size()))
+        return;
+    juce::MemoryBlock state;
+    juce::String error;
+    if (!presets_.load(list[static_cast<size_t>(index)], state, error))
+        return;
+    restoreBlock(state);
+    presetName_ = list[static_cast<size_t>(index)].name;
+    presetEdited_ = false;
+    currentProgram_.store(index, std::memory_order_relaxed);
+    lastLoadedBlock_ = state;
+    updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenFruitAudioProcessor::syncCurrentProgramIndex() {
+    const auto list = presets_.programList();
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        if (list[static_cast<size_t>(i)].name == presetName_) {
+            currentProgram_.store(i, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+void OpenFruitAudioProcessor::applyExtendedSettings(const suite::ExtendedSettings& next) {
+    extSettings_ = next;
+    rtSettings_.publish(extSettings_.rt);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenFruitAudioProcessor::rebuildPatchManagerBanks() {
+    std::vector<suite::BankRecord> banks;
+    suite::BankRecord factory;
+    factory.id = "factory";
+    factory.name = "Factory";
+    factory.kind = suite::BankKind::Factory;
+    factory.readOnly = true;
+    factory.originalIndex = 0;
+
+    const auto progs = presets_.programList();
+    int factorySlot = 0;
+    for (const auto& entry : progs) {
+        if (!entry.factory) continue;
+        suite::PatchRecord rec;
+        rec.uri = "factory::" + entry.name;
+        rec.bankId = factory.id;
+        rec.bankIndex = 0;
+        rec.slotIndex = factorySlot++;
+        rec.name = entry.name;
+        rec.nativeCategory = "Factory Kit";
+        rec.stdCategory = "Kit";
+        rec.readOnly = true;
+        rec.contentHash = suite::fnv1a64(entry.name.toRawUTF8(), static_cast<size_t>(entry.name.getNumBytesAsUTF8()));
+        factory.patches.push_back(std::move(rec));
+    }
+    banks.push_back(std::move(factory));
+
+    auto scanUserBank = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
+        suite::BankRecord bank;
+        bank.id = bankId;
+        bank.name = bankName;
+        bank.kind = suite::BankKind::User;
+        bank.readOnly = false;
+        bank.originalIndex = idx;
+        bank.folderPath = folder;
+        if (folder.isDirectory()) {
+            auto files = folder.findChildFiles(juce::File::findFiles, false, "*.preset;*.xml;*.fxp");
+            files.sort();
+            int slot = 0;
+            for (const auto& f : files) {
+                suite::PatchRecord rec;
+                rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
+                rec.bankId = bankId;
+                rec.bankIndex = idx;
+                rec.slotIndex = slot++;
+                rec.name = f.getFileNameWithoutExtension();
+                rec.nativeCategory = bankName;
+                rec.stdCategory = "Kit";
+                rec.readOnly = false;
+                rec.sourceFile = f;
+                juce::MemoryBlock bytes;
+                if (f.loadFileAsData(bytes) && bytes.getSize() > 0)
+                    rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
+                bank.patches.push_back(std::move(rec));
+            }
+        }
+        banks.push_back(std::move(bank));
+    };
+
+    scanUserBank("user_default", "Saved Kits", presets_.directory(), 1);
+    if (userBanksRoot_.isDirectory()) {
+        int idx = 2;
+        for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false))
+            scanUserBank("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
+    }
+    patchManager_.setBanks(std::move(banks));
+}
+
+bool OpenFruitAudioProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (rec.bankId == "factory") {
+        setCurrentProgram(rec.slotIndex);
+        patchManager_.recordRecent(rec.uri);
+        return true;
+    }
+    if (!rec.sourceFile.existsAsFile())
+        return false;
+    const bool ok = importPatchFile(rec.sourceFile);
+    if (ok)
+        patchManager_.recordRecent(rec.uri);
+    return ok;
+}
+
+bool OpenFruitAudioProcessor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId) {
+    const auto clean = openfruit::suite::PresetLibrary::sanitiseName(name);
+    if (clean.isEmpty())
+        return false;
+    if (bankId.isEmpty() || bankId == "user_default") {
+        juce::String err;
+        const bool ok = presets_.save(clean, captureInnerState(), err);
+        if (ok) {
+            presetSaved(clean);
+            lastLoadedBlock_ = captureInnerState();
+            rebuildPatchManagerBanks();
+        }
+        return ok;
+    }
+    juce::File folder = presets_.directory();
+    for (const auto& b : patchManager_.banks()) {
+        if (!b.readOnly && b.id == bankId && b.folderPath != juce::File()) {
+            folder = b.folderPath;
+            break;
+        }
+    }
+    if (!folder.createDirectory())
+        return false;
+    const auto block = captureInnerState();
+    if (!folder.getChildFile(clean + ".preset").replaceWithData(block.getData(), block.getSize()))
+        return false;
+    presetSaved(clean);
+    lastLoadedBlock_ = block;
+    rebuildPatchManagerBanks();
+    return true;
+}
+
+void OpenFruitAudioProcessor::revertToSavedPatch() {
+    if (lastLoadedBlock_.getSize() > 0) {
+        restoreBlock(lastLoadedBlock_);
+        presetEdited_ = false;
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+        return;
+    }
+    setCurrentProgram(currentProgram_.load(std::memory_order_relaxed));
+}
+
+void OpenFruitAudioProcessor::initPatch() {
+    setCurrentProgram(0);
+}
+
+void OpenFruitAudioProcessor::mutateCurrentPatch(float amount) {
+    suite::PatchBankManager::mutateApvtsParameters(
+        apvts_,
+        amount,
+        [this](const juce::String& id) { return isParamLocked(id); },
+        [](const juce::String& id) {
+            return id == openfruit::params::kMasterVol
+                || id == openfruit::params::kOutputDb
+                || id == openfruit::params::kTrackCount
+                || id == openfruit::params::kSongMode;
+        },
+        static_cast<uint32_t>(juce::Time::getHighResolutionTicks()));
+    markEdited();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+}
+
+void OpenFruitAudioProcessor::copyPatchToClipboard() {
+    clipboardBlock_ = captureInnerState();
+}
+
+bool OpenFruitAudioProcessor::pastePatchFromClipboard() {
+    if (clipboardBlock_.getSize() == 0)
+        return false;
+    loadPresetBlock(clipboardBlock_, presetName_.isNotEmpty() ? presetName_ : "Pasted Kit");
+    return true;
+}
+
+bool OpenFruitAudioProcessor::importPatchFile(const juce::File& file) {
+    if (!file.existsAsFile())
+        return false;
+    const auto ext = file.getFileExtension().toLowerCase();
+    if (ext == ".zip") {
+        const auto dest = userBanksRoot_.getChildFile(file.getFileNameWithoutExtension());
+        std::vector<juce::File> extracted;
+        if (!suite::PatchBankManager::extractZipToFolder(file, dest, extracted))
+            return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    if (ext == ".fxp") {
+        juce::MemoryBlock chunk;
+        juce::String patchName;
+        if (!suite::PatchBankManager::readFxpChunk(file, patchName, chunk) || chunk.getSize() == 0)
+            return false;
+        loadPresetBlock(chunk, patchName.isNotEmpty() ? patchName : file.getFileNameWithoutExtension());
+        lastLoadedBlock_ = chunk;
+        return true;
+    }
+    juce::MemoryBlock bytes;
+    if (!file.loadFileAsData(bytes) || bytes.getSize() == 0)
+        return false;
+    if (getXmlFromBinary(bytes.getData(), static_cast<int>(bytes.getSize())) != nullptr) {
+        loadPresetBlock(bytes, file.getFileNameWithoutExtension());
+        lastLoadedBlock_ = bytes;
+        return true;
+    }
+    if (auto xml = juce::XmlDocument::parse(file)) {
+        juce::MemoryBlock bin;
+        copyXmlToBinary(*xml, bin);
+        loadPresetBlock(bin, file.getFileNameWithoutExtension());
+        lastLoadedBlock_ = bin;
+        return true;
+    }
+    return false;
+}
+
+bool OpenFruitAudioProcessor::exportPatchPackZip(const juce::File& destZip) {
+    std::vector<juce::File> files;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.readOnly) continue;
+        for (const auto& p : b.patches)
+            if (p.sourceFile.existsAsFile()) files.push_back(p.sourceFile);
+    }
+    if (patchManager_.databaseFile().existsAsFile())
+        files.push_back(patchManager_.databaseFile());
+    if (files.empty()) {
+        const auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("openFruit-export-" + juce::String(juce::Time::currentTimeMillis()) + ".fxp");
+        suite::PatchBankManager::writeFxpChunk(tmp, 0x4F667274u /* Ofrt */, presetName_, captureInnerState());
+        files.push_back(tmp);
+        const bool ok = suite::PatchBankManager::exportFilesToZip(destZip, files);
+        tmp.deleteFile();
+        return ok;
+    }
+    return suite::PatchBankManager::exportFilesToZip(destZip, files);
+}
+
+bool OpenFruitAudioProcessor::createUserPatchBank(const juce::String& name) {
+    const auto clean = openfruit::suite::PresetLibrary::sanitiseName(name);
+    if (clean.isEmpty() || !userBanksRoot_.createDirectory())
+        return false;
+    if (!userBanksRoot_.getChildFile(clean).createDirectory())
+        return false;
+    rebuildPatchManagerBanks();
+    return true;
+}
+
+bool OpenFruitAudioProcessor::renameUserPatchBank(const juce::String& bankId, const juce::String& newName) {
+    const auto clean = openfruit::suite::PresetLibrary::sanitiseName(newName);
+    if (clean.isEmpty() || bankId == "factory" || bankId == "user_default")
+        return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory()) continue;
+        const auto target = b.folderPath.getSiblingFile(clean);
+        if (target.exists() || !b.folderPath.moveFileTo(target)) return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    return false;
+}
+
+bool OpenFruitAudioProcessor::duplicateUserPatchBank(const juce::String& bankId) {
+    if (bankId == "factory")
+        return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || !b.folderPath.isDirectory()) continue;
+        if (!userBanksRoot_.createDirectory()) return false;
+        const auto target = userBanksRoot_.getNonexistentChildFile(b.name + " Copy", "");
+        if (!b.folderPath.copyDirectoryTo(target)) return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    return false;
+}
+
+bool OpenFruitAudioProcessor::deleteUserPatchBank(const juce::String& bankId) {
+    if (bankId == "factory" || bankId == "user_default")
+        return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory()) continue;
+        if (!b.folderPath.deleteRecursively()) return false;
+        rebuildPatchManagerBanks();
+        return true;
+    }
+    return false;
 }
 
 void OpenFruitAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
@@ -127,9 +477,16 @@ void OpenFruitAudioProcessor::releaseResources() {
 }
 
 bool OpenFruitAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    if (layouts.getMainInputChannelSet() != juce::AudioChannelSet::disabled())
+        return false;
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()
      && layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) {
         return false;
+    }
+    for (int bus = 1; bus < layouts.outputBuses.size(); ++bus) {
+        const auto ch = layouts.getChannelSet(false, bus);
+        if (ch != juce::AudioChannelSet::disabled() && ch != juce::AudioChannelSet::stereo())
+            return false;
     }
     return true;
 }
@@ -177,6 +534,15 @@ void OpenFruitAudioProcessor::syncParametersToEngine() {
 void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
 
+    if (panicPending_.exchange(false, std::memory_order_acq_rel)) {
+        engine_.panic();
+        midiCc_.clearPerformance();
+    }
+
+    const auto rt = rtSettings_.read();
+    const double tuningRatio = (rt.masterTuneA4Hz / 440.0) * std::pow(2.0, rt.masterTuneCents / 1200.0);
+    engine_.setMasterTuningRatio(tuningRatio);
+
     syncParametersToEngine();
 
     // 1. Query PlayHead
@@ -200,8 +566,48 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     buffer.clear();
 
     const int numSamples = buffer.getNumSamples();
-    float* left = buffer.getWritePointer(0);
-    float* right = (buffer.getNumChannels() > 1) ? buffer.getWritePointer(1) : left;
+    auto mainBus = getBusBuffer(buffer, false, 0);
+    if (mainBus.getNumChannels() == 0 || numSamples <= 0)
+        return;
+    float* left = mainBus.getWritePointer(0);
+    float* right = (mainBus.getNumChannels() > 1) ? mainBus.getWritePointer(1) : left;
+
+    openfruit::plugin::MidiBlockOptions options;
+    options.midiChannelFilter = rt.midiChannelFilter;
+    options.velocityCurve = rt.velocityCurve;
+    options.pitchBendRangeSemitones = rt.pitchBendRangeOverride > 0 ? static_cast<float>(rt.pitchBendRangeOverride) : 2.0f;
+    options.sustainInverted = rt.sustainInverted;
+    options.ignoreProgramChange = rt.ignoreProgramChange;
+    options.scaleLockRoot = rt.scaleLockRoot;
+    options.scaleLockType = rt.scaleLockType;
+    const int numOutBuses = getBusCount(false);
+    for (int bus = 1; bus < numOutBuses && (bus - 1) < openfruit::core::kMaxTracks; ++bus) {
+        auto aux = getBusBuffer(buffer, false, bus);
+        if (aux.getNumChannels() >= 2) {
+            options.trackOutputs.left[static_cast<size_t>(bus - 1)] = aux.getWritePointer(0);
+            options.trackOutputs.right[static_cast<size_t>(bus - 1)] = aux.getWritePointer(1);
+        }
+    }
+    options.isCcMapped = [](void* ctx, int cc) -> bool {
+        auto& p = *static_cast<OpenFruitAudioProcessor*>(ctx);
+        return p.midiCc_.hasMapping(cc);
+    };
+    options.onResetAllControllers = [](void* ctx) {
+        auto& p = *static_cast<OpenFruitAudioProcessor*>(ctx);
+        p.midiCc_.clearPerformance();
+        p.syncParametersToEngine();
+    };
+    options.onProgramChange = [](void* ctx, int program) {
+        auto& p = *static_cast<OpenFruitAudioProcessor*>(ctx);
+        p.pendingMidiProgram_.store(program, std::memory_order_release);
+        p.midiCc_.clearPerformance();
+        p.syncParametersToEngine();
+    };
+    options.onBankSelect = [](void* ctx, int cc, int val) {
+        auto& p = *static_cast<OpenFruitAudioProcessor*>(ctx);
+        if (cc == 0) p.bankMsb_ = val;
+        else if (cc == 32) p.bankLsb_ = val;
+    };
 
     // 3. Render audio alongside MIDI events at their sample offsets.
     openfruit::plugin::processMidiBlock(engine_, midiMessages, left, right, numSamples,
@@ -210,12 +616,19 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             auto& processor = *static_cast<OpenFruitAudioProcessor*>(context);
             if (processor.midiCc_.applyCc(cc, value))
                 processor.syncParametersToEngine();
-        });
+        }, options);
+
+    auto& bridge = suite::StandaloneAudioBridge::instance();
+    if (mainBus.getNumChannels() >= 2) {
+        bridge.mixMetronomeIfEnabled(left, right, numSamples, getSampleRate());
+        const float* tapPtrs[2] = { left, right };
+        bridge.tapAudioBlock(tapPtrs, 2, numSamples);
+    }
 }
 
 juce::ValueTree OpenFruitAudioProcessor::makeStateTree() {
     auto state = apvts_.copyState();
-    for (const char* childName : { "StepPatterns", "SampleFiles", "AbSlots", "LockedParams" }) {
+    for (const char* childName : { "StepPatterns", "SampleFiles", "AbSlots", "LockedParams", "OpenAMExtendedSettings" }) {
         auto child = state.getChildWithName(childName);
         if (child.isValid())
             state.removeChild(child, nullptr);
@@ -296,6 +709,8 @@ void OpenFruitAudioProcessor::copyAbSlot(int from, int to) {
 void OpenFruitAudioProcessor::loadPresetBlock(const juce::MemoryBlock& block, const juce::String& name) {
     getUndo().beginNewTransaction();
     getUndo().perform(new PresetLoadAction(*this, captureInnerState(), block, name));
+    lastLoadedBlock_ = block;
+    syncCurrentProgramIndex();
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -303,6 +718,7 @@ void OpenFruitAudioProcessor::loadPresetBlock(const juce::MemoryBlock& block, co
 void OpenFruitAudioProcessor::presetSaved(const juce::String& name) {
     presetName_ = openfruit::suite::PresetLibrary::sanitiseName(name);
     presetEdited_ = false;
+    syncCurrentProgramIndex();
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -380,6 +796,11 @@ void OpenFruitAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
     if (auto locked = makeLockedParamsTree(); locked.isValid())
         tree.addChild(locked, -1, nullptr);
     midiCc_.writeState(tree);
+    if (auto extXml = extSettings_.toXml()) {
+        if (auto prev = tree.getChildWithName("OpenAMExtendedSettings"); prev.isValid())
+            tree.removeChild(prev, nullptr);
+        tree.addChild(juce::ValueTree::fromXml(*extXml), -1, nullptr);
+    }
     if (auto xml = tree.createXml())
         copyXmlToBinary(*xml, destData);
 }
@@ -413,7 +834,16 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
         if (!loadingSlot_) {
             restoreLockedParamsTree(lockedTree);
             midiCc_.restoreState(state);
+            if (auto extTree = state.getChildWithName("OpenAMExtendedSettings"); extTree.isValid()) {
+                if (auto extXml = extTree.createXml()) {
+                    suite::ExtendedSettings restored;
+                    restored.fromXml(extXml.get());
+                    extSettings_ = restored;
+                    rtSettings_.publish(extSettings_.rt);
+                }
+            }
         }
+        state.removeChild(state.getChildWithName("OpenAMExtendedSettings"), nullptr);
         state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
 
         loadFactoryKit(static_cast<int>(state.getProperty("factoryKit", 1)) < 2);
@@ -442,6 +872,7 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
         openfruit::plugin::restorePatternStateIfPresent(patterns, engine_);
         presetName_ = state.getProperty("presetName").toString();
         presetEdited_ = state.getProperty("presetEdited", false);
+        syncCurrentProgramIndex();
         getUndo().suspend(false);
         --stateRestoreDepth_;
 

@@ -487,7 +487,8 @@ void SampleVoice::renderPrimaryFrames(float* leftOut,
     const float* leftBuf = activeChannels[0].data();
     const float* rightBuf = (numChannels > 1) ? activeChannels[1].data() : leftBuf;
     const double invDecim = 1.0 / static_cast<double>(mipDecimation_);
-    const double mipSpeedRatio = speedRatio_ * invDecim;
+    const double effectiveSpeed = speedRatio_ * pitchBendRatio_;
+    const double mipSpeedRatio = effectiveSpeed * invDecim;
     const double cutoffScale = std::min(1.0, 1.0 / std::max(1e-6, mipSpeedRatio));
     const int64_t mipRegionStart = sampleStart_ / mipDecimation_;
     const int64_t mipRegionEnd = std::clamp<int64_t>((sampleEnd_ + mipDecimation_ - 1) / mipDecimation_, mipRegionStart + 1, totalLength);
@@ -624,7 +625,7 @@ void SampleVoice::renderPrimaryFrames(float* leftOut,
             leftOut[frame] += sampL * gainLeft_ * ampEnvelope;
             rightOut[frame] += sampR * gainRight_ * ampEnvelope;
 
-            readPosition_ += speedRatio_ * static_cast<double>(direction_);
+            readPosition_ += effectiveSpeed * static_cast<double>(direction_);
             advanceEnvelope();
             if ((direction_ > 0 && readPosition_ >= static_cast<double>(sampleEnd_))
                 || (direction_ < 0 && readPosition_ < static_cast<double>(sampleStart_))

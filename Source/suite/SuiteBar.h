@@ -24,6 +24,9 @@ public:
     std::function<void(int slot)> onSelectSlot;
     std::function<void(int from, int to)> onCopySlot;
     std::function<void()> onShowPresets;
+    std::function<void()> onShowLibrary;
+    std::function<void()> onShowSettings;
+    std::function<void()> onPanic;
     std::function<void(int delta)> onStepPreset;
     void setPreset(const juce::String& name, bool edited);
 
@@ -44,6 +47,9 @@ private:
     juce::TextButton slotB_ { "B" };
     juce::TextButton copyAToB_ { "A>B" };
     juce::TextButton copyBToA_ { "B>A" };
+    juce::TextButton libraryButton_ { "Library" };
+    juce::TextButton settingsButton_ { "Setup" };
+    juce::TextButton panicButton_ { "Panic" };
     juce::TextButton presetsButton_ { "Presets" };
     juce::TextButton previousPreset_ { "<" };
     juce::TextButton nextPreset_ { ">" };

@@ -194,7 +194,7 @@ TEST_CASE("A kit load is one undo step that keeps earlier edits", "[plugin][pres
     swing->setValueNotifyingHost(swing->convertTo0to1(0.3f));
     swing->endChangeGesture();
     const auto kits = processor.getPresets().list();
-    const auto blank = std::find_if(kits.begin(), kits.end(), [](const suite::PresetEntry& kit) { return kit.name == "Blank"; });
+    const auto blank = std::find_if(kits.begin(), kits.end(), [](const openfruit::suite::PresetEntry& kit) { return kit.name == "Blank"; });
     REQUIRE(blank != kits.end());
     juce::MemoryBlock block;
     juce::String error;
@@ -283,7 +283,7 @@ TEST_CASE("User presets save and factory presets stay read-only", "[plugin][pres
     REQUIRE(processor.getPresets().save("Room Kit", processor.captureInnerState(), error));
     REQUIRE_FALSE(processor.getPresets().save("Citrus", processor.captureInnerState(), error));
 
-    suite::PresetEntry saved;
+    openfruit::suite::PresetEntry saved;
     bool found = false;
     for (const auto& entry : processor.getPresets().list("room")) {
         if (!entry.factory && entry.name == "Room Kit") {
@@ -303,7 +303,7 @@ TEST_CASE("User presets save and factory presets stay read-only", "[plugin][pres
 
     REQUIRE(processor.getPresets().rename(saved, "Closer Kit", error));
     REQUIRE_FALSE(processor.getPresets().remove(factory.front(), error));
-    suite::PresetEntry renamed;
+    openfruit::suite::PresetEntry renamed;
     renamed.name = "Closer Kit";
     renamed.file = directory.getChildFile("Closer Kit.preset");
     REQUIRE(processor.getPresets().remove(renamed, error));
@@ -372,7 +372,7 @@ TEST_CASE("LastSessionState recalls kit, parameter edits, and pattern edits acro
         p1.getLastSession().enableForTesting(stateFile);
         const auto kits = p1.getPresets().list();
         const auto halftime = std::find_if(kits.begin(), kits.end(),
-            [](const suite::PresetEntry& kit) { return kit.name == "Halftime"; });
+            [](const openfruit::suite::PresetEntry& kit) { return kit.name == "Halftime"; });
         REQUIRE(halftime != kits.end());
         juce::MemoryBlock block;
         juce::String error;

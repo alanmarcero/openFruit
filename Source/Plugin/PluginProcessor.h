@@ -6,14 +6,19 @@
 #include "AnalysisQueue.h"
 #include "Parameters.h"
 #include "suite/AbCompare.h"
+#include "suite/ExtendedSettings.h"
 #include "suite/LastSessionState.h"
+#include "suite/LockFreeQueue.h"
 #include "suite/MidiCcMapping.h"
+#include "suite/PatchBankManager.h"
 #include "suite/PresetLibrary.h"
+#include "suite/StandaloneAudioBridge.h"
 #include "suite/UndoHistory.h"
+#include <atomic>
 #include <mutex>
 #include <set>
 
-class OpenFruitAudioProcessor : public juce::AudioProcessor {
+class OpenFruitAudioProcessor : public juce::AudioProcessor, private juce::Timer {
 public:
     OpenFruitAudioProcessor();
     ~OpenFruitAudioProcessor() override;
@@ -35,11 +40,32 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
+
+    void triggerPanic() noexcept;
+    void servicePendingMidiProgram();
+    [[nodiscard]] const suite::ExtendedSettings& extendedSettings() const noexcept { return extSettings_; }
+    void applyExtendedSettings(const suite::ExtendedSettings& next);
+    [[nodiscard]] suite::MtsEspClient& mtsClient() noexcept { return mtsEsp_; }
+    [[nodiscard]] suite::PatchBankManager& patchManager() noexcept { return patchManager_; }
+    void rebuildPatchManagerBanks();
+    bool loadPatchRecord(const suite::PatchRecord& rec);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId);
+    void revertToSavedPatch();
+    void initPatch();
+    void mutateCurrentPatch(float amount);
+    void copyPatchToClipboard();
+    bool pastePatchFromClipboard();
+    bool importPatchFile(const juce::File& file);
+    bool exportPatchPackZip(const juce::File& destZip);
+    bool createUserPatchBank(const juce::String& name);
+    bool renameUserPatchBank(const juce::String& bankId, const juce::String& newName);
+    bool duplicateUserPatchBank(const juce::String& bankId);
+    bool deleteUserPatchBank(const juce::String& bankId);
 
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
@@ -110,10 +136,26 @@ private:
     void restoreBlock(const juce::MemoryBlock& block);
     class PresetLoadAction;
 
+    void timerCallback() override;
+    void syncCurrentProgramIndex();
+
     mutable std::mutex lockMutex_;
     std::set<juce::String> lockedParams_;
     [[nodiscard]] juce::ValueTree makeLockedParamsTree() const;
     void restoreLockedParamsTree(const juce::ValueTree& tree);
+
+    std::atomic<int> currentProgram_{ 0 };
+    std::atomic<int> pendingMidiProgram_{ -1 };
+    std::atomic<bool> panicPending_{ false };
+    int bankMsb_ = 0;
+    int bankLsb_ = 0;
+    suite::ExtendedSettings extSettings_;
+    mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
+    suite::MtsEspClient mtsEsp_;
+    suite::PatchBankManager patchManager_{ "openFruit" };
+    juce::File userBanksRoot_;
+    juce::MemoryBlock lastLoadedBlock_;
+    juce::MemoryBlock clipboardBlock_;
 
     openfruit::suite::LastSessionState lastSession_{ *this, "openFruit" };
 

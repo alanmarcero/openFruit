@@ -104,6 +104,7 @@ public:
     void stop();
     void noteOff() noexcept;
     void choke() noexcept;
+    void setPitchBendMultiplier(double ratio) noexcept { pitchBendRatio_ = std::clamp(ratio, 0.25, 4.0); }
     void updateFilterSettings(float lowPassCutoffHz,
                               float highPassCutoffHz,
                               float resonance = 0.0f,
@@ -136,6 +137,7 @@ private:
     double readPosition_ = 0.0;
     double basePitchFactor_ = 1.0;
     double speedRatio_ = 1.0;
+    double pitchBendRatio_ = 1.0;
     double hostSampleRate_ = 44100.0;
 
     // RC exponential ADSR state
