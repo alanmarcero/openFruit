@@ -1,51 +1,66 @@
 # openFruit
 
-A step sequencer and sample player for drum patterns. Create patterns one hit at a time, then arrange four pages into a song.
+A 16-track drum sampler and step sequencer plugin with four 16-step pattern pages, song arrangement mode, and a pitch-analyzed sample browser.
 
-![openFruit step sequencer](docs/screenshots/preview.png)
+[Download latest release](https://github.com/alanmarcero/openFruit-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
-[Download the latest release](https://github.com/alanmarcero/openFruit-releases/releases/latest) · [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest)
+![openFruit](docs/screenshots/preview.png)
 
-## Beta
+## Features
 
-All of these plugins are in beta. The macOS and Linux builds are not up to date, so the Windows build is the one to use for now. A plugin can change dramatically from one release to the next, but the goal is for each one to keep getting better.
+openFruit sequences up to 16 drum or sample tracks across four 16-step pattern pages (`A`, `B`, `C`, `D`). Press `Play` to arm host transport sync or run on the internal clock in standalone mode. Track count switches between 4, 8, 12, and 16 lanes, and a `Mix` toggle swaps the step pads for per-track level and pan controls.
 
-## Play a pattern
+Song mode arranges four sections (`Section 1` to `Section 4`), each assigned to a pattern page and a length of 1 to 32 bars. Enabling `Fill` plays page `D` during the final bar of that section, and `Follow` tracks the currently playing pattern on the grid.
 
-Press **Play** to start the sequencer and arm host sync. The label beside it reads Stopped, Armed or Playing. Armed means the sequencer starts with the host transport, and a saved session stays armed. The citrus wheel turns once per four quarter notes and follows tempo changes and seeks. In standalone it follows the sequencer’s internal clock. Select **A**, **B**, **C**, or **D** to edit a page. Their startup phrases cover a straight floor groove, syncopated hats, halftime and a tom fill.
+Each track runs 4-voice polyphony with a Kaiser-windowed polyphase sinc resampler and an octave mip-map pyramid for pitched playback in forward or reverse. Per-voice processing includes 12 dB/oct zero-delay-feedback state-variable high-pass and low-pass filters, drive, and an ADSR amplitude envelope, summed into a master stage with an output limiter. Audio output is stereo with 0 samples of reported latency.
 
-Click a sample name to audition it. Click any of its 16 pads to toggle a hit, drag across a row to paint hits, drag vertically for velocity, or right-drag or hold Alt and scroll for pitch. Right-click for probability, 1–8 ratchets, timing offset, sample start and end, reverse playback, and choke group. The menu ticks the current values, and Reset step clears them. Each pad draws a small mark for every setting that differs from the default. Right-click a track number or a pattern button to copy, paste, clear or shift that row or pattern. Mute and Solo are beside the sample, and a row that cannot be heard dims its pads. Select 4, 8, 12 or 16 tracks. **Mix** swaps the pads for each track's level and pan, and **Steps** brings them back. Larger patterns scroll vertically at compact sizes, and the editor reopens at the size you left it.
+The built-in Citrus kit provides 16 synthesized percussion and bass one-shots (kick, snare, clap, closed and open hats, rim, two toms, shaker, sub bass, bell, chord stab, wood pluck, metal hit, zap, and ride) alongside 5 factory presets (`Citrus`, `Blank`, `Syncopated Hats`, `Halftime`, `Tom Fill`). The sample browser reads WAV/BWF, AIFF/AIFC, MP3, FLAC, Ogg Vorbis, and OS-supported audio formats, runs background pitch and duration estimation, and supports folder drops, search, sorting, Autoplay, and Preview. Saved DAW sessions embed loaded user samples as deduplicated FLAC data.
 
-**Song mode** reveals four sections. Choose the page and length for each (1–32 bars). **Fill** plays page D during the final bar. While the song plays, its current section lights up with the bar it is on, and **Follow** shows the pattern that section plays. The playhead dims while the grid shows a pattern that is not playing. Global swing delays alternate steps. Accent sets periodic emphasis and its interval, from 2 to 16 steps. The master level and output trim (−24 to +12 dB) sit beside the transport.
+Workflow tools include Undo/Redo (`Cmd/Ctrl+Z`, `Shift+Cmd/Ctrl+Z`), A/B slots (`A>B`, `B>A`), four dark editor themes (`Cyberpunk Neon`, `Fruity Classic`, `Synthwave Outrun`, `Acid Matrix`), searchable user presets with favorites under `Documents/Alan Marcero/openFruit/Presets`, right-click `Lock Param`, and right-click MIDI CC (0-127) mapping saved per instance.
+
+## Controls
+
+| Section | Controls | Range / options |
+| --- | --- | --- |
+| Global transport | Pattern page, Track count, Song mode, Theme | Pages `A`-`D`, 4 / 8 / 12 / 16 tracks, 4 themes |
+| Groove and output | Swing, Accent, Accent every, Humanize, Master, Output | Swing 0-50%, Accent 0-100% every 2-16 steps, Humanize 0-100%, Output -24.0 to +12.0 dB |
+| Song sections (x4) | Page, Bars, Fill | Pages `A`-`D`, 1-32 bars, Fill on/off |
+| Per-track voice (x16) | MIDI channel, Step rate, Pitch, Level, Pan, Drive, Nudge, Groove, Mute, Solo | Channels 1-16, `1/16` / `1/32` / `1/64`, -24 to +24 st, Drive 0-100%, Nudge -50% to +50%, Groove 0-50% |
+| Per-track filter & env | High-pass, Low-pass, Attack, Decay, Sustain, Release | HPF 20 Hz-2 kHz, LPF 20 Hz-20 kHz, Attack/Decay 0-10 s, Sustain 0-100%, Release 0-20 s |
+| Per-step (right-click / drag) | Velocity, Pitch, Probability, Ratchets, Timing offset, Sample start/end, Reverse, Choke group | Pitch -24 to +24 st, 1-8 ratchets, reverse on/off |
+
+## Screenshots
+
+Song mode arrangement bar with four sections and pattern fill controls:
 
 ![openFruit Song mode](assets/openFruit-song-mode-screenshot.png)
 
-## Shape a track
+Per-track voice settings panel showing MIDI channel, step rate, mix, drive, filters, and ADSR controls:
 
-**Edit** opens its MIDI channel, step rate (1/16, 1/32, 1/64), pitch (±24 semitones), level, pan, low-pass filter, nudge, groove, and attack, decay, sustain and release envelope. The arrows beside Done step to the previous or next track. Incoming MIDI plays the track on its selected channel. Each step also has ±24 semitones of tuning.
+![openFruit voice settings](assets/openFruit-track-settings-screenshot.png)
 
-![openFruit native voice settings](assets/openFruit-track-settings-screenshot.png)
-
-The Citrus kit has 16 synthesized one-shots. A swept kick, layered snare, retriggered clap and two metallic hats share the kit with tuned wood percussion, sub bass, chord stab, zap and ride. Pitched-up playback averages the source between output samples to reduce folded high frequencies in both forward and reverse playback.
-
-## Browse and recall samples
-
-**Browse** opens the sample library for that lane. Choose or drop a folder or audio file. Sort by duration, name or estimated pitch. **Autoplay** auditions each selection. **Preview** replays it, and **Load sample** assigns it to the track. The selected file also responds to incoming MIDI on the track’s channel.
+Sample library browser with pitch estimation, duration readout, search, and live auditioning:
 
 ![openFruit sample library](assets/openFruit-browser-screenshot.png)
 
-The browser handles WAV/BWF, AIFF/AIFC, MP3, FLAC, Ogg Vorbis and additional formats supplied by the operating system. A saved song stores each loaded sample in the session as FLAC and keeps the original file path as a hint, so the song still opens on another computer. The same audio on more than one track is stored once. Short drum hits add little to the project. Long loops and large kits make the file bigger, because the audio travels with the song. An older session that only stored paths still opens from those files, and the next save stores the audio in the session. Projects saved by an earlier version reopen with the original factory kit and their stored patterns.
+## Formats and platforms
 
-Undo and Redo (or Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z) step back through knob moves, step edits and kit loads. A and B keep two copies of the whole song, each with its own undo history. A>B and B>A copy one into the other. Presets saves a kit in Documents/Alan Marcero/openFruit/Presets. The list shows the factory kits and your kits, with search and favorites. Double-click a kit or press Enter to load it, or step through the list with the arrows beside the kit name. A star after the name marks edits since the last load or save. Factory kits stay read-only. The four editor themes use dark backgrounds.
+`CMakeLists.txt` configures the plugin for `VST3`, `AU`, `LV2`, and `Standalone` targets (with `AU` built on macOS).
 
-## Assign MIDI CC
+All plugins in this collection are in beta. Prebuilt GitHub releases currently ship Windows x64 binaries (`openFruit-Windows.zip`), while macOS and Linux release builds are not yet kept up to date.
 
-Right-click a parameter control and choose **MIDI CC** to assign CC 0–127 or clear the assignment with **Unassigned**. Send that CC to the plugin’s MIDI input on any channel. The host project saves assignments with the plugin instance, and preset changes keep them. Controls still support manual edits and host automation.
+## Build from source
 
-## Formats
+Requires CMake 3.22 or newer and a C++20 compiler. CMake fetches JUCE 8.0.9 and Catch2 v3.9.1 automatically via `FetchContent` (or reuses local checkouts if present in `../openClapper/build/_deps/`).
 
-VST3 and LV2 for macOS, Windows, and Linux; AU for macOS; standalone apps for all three platforms.
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build --output-on-failure
+```
+
+On multi-config generators such as Visual Studio or Xcode, pass `-C Release` to `ctest`.
 
 ## License
 
-AGPL-3.0. See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE). JUCE remains under its own license.
