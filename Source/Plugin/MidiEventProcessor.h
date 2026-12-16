@@ -13,6 +13,8 @@ struct MidiBlockOptions {
     bool ignoreProgramChange = false;
     int scaleLockRoot = 0;
     int scaleLockType = 0;
+    float* monoScratchRight = nullptr;
+    int monoScratchCapacity = 0;
     core::TrackOutputChannels trackOutputs{};
     bool (*isCcMapped)(void*, int) = nullptr;
     void (*onResetAllControllers)(void*) = nullptr;
