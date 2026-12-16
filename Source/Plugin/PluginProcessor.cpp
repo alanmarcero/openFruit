@@ -469,6 +469,7 @@ bool OpenFruitAudioProcessor::deleteUserPatchBank(const juce::String& bankId) {
 }
 
 void OpenFruitAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+    monoScratchR_.assign(static_cast<std::size_t>(std::max(samplesPerBlock, 4096)), 0.0f);
     engine_.prepare(sampleRate, samplesPerBlock);
 }
 
@@ -566,11 +567,20 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     buffer.clear();
 
     const int numSamples = buffer.getNumSamples();
-    auto mainBus = getBusBuffer(buffer, false, 0);
-    if (mainBus.getNumChannels() == 0 || numSamples <= 0)
+    const int totalBufCh = buffer.getNumChannels();
+    if (totalBufCh <= 0 || numSamples <= 0)
         return;
-    float* left = mainBus.getWritePointer(0);
-    float* right = (mainBus.getNumChannels() > 1) ? mainBus.getWritePointer(1) : left;
+
+    // Bounds-checked directly against buffer.getNumChannels() so mono/partial buffers never read OOB.
+    const int bus0Ch = getChannelCountOfBus(false, 0);
+    const int mainCh = std::min(totalBufCh, std::max(1, bus0Ch));
+    const bool isMonoMain = (mainCh < 2);
+    if (isMonoMain && static_cast<std::size_t>(numSamples) > monoScratchR_.size())
+        return;
+    float* left = buffer.getWritePointer(0);
+    float* right = isMonoMain ? monoScratchR_.data() : buffer.getWritePointer(1);
+    if (isMonoMain)
+        std::fill_n(monoScratchR_.data(), static_cast<std::size_t>(numSamples), 0.0f);
 
     openfruit::plugin::MidiBlockOptions options;
     options.midiChannelFilter = rt.midiChannelFilter;
@@ -581,12 +591,14 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     options.scaleLockRoot = rt.scaleLockRoot;
     options.scaleLockType = rt.scaleLockType;
     const int numOutBuses = getBusCount(false);
+    int chOff = bus0Ch;
     for (int bus = 1; bus < numOutBuses && (bus - 1) < openfruit::core::kMaxTracks; ++bus) {
-        auto aux = getBusBuffer(buffer, false, bus);
-        if (aux.getNumChannels() >= 2) {
-            options.trackOutputs.left[static_cast<size_t>(bus - 1)] = aux.getWritePointer(0);
-            options.trackOutputs.right[static_cast<size_t>(bus - 1)] = aux.getWritePointer(1);
+        const int busCh = getChannelCountOfBus(false, bus);
+        if (getBus(false, bus)->isEnabled() && busCh >= 2 && chOff >= 0 && chOff + 2 <= totalBufCh) {
+            options.trackOutputs.left[static_cast<size_t>(bus - 1)] = buffer.getWritePointer(chOff);
+            options.trackOutputs.right[static_cast<size_t>(bus - 1)] = buffer.getWritePointer(chOff + 1);
         }
+        chOff += busCh;
     }
     options.isCcMapped = [](void* ctx, int cc) -> bool {
         auto& p = *static_cast<OpenFruitAudioProcessor*>(ctx);
@@ -618,12 +630,15 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
                 processor.syncParametersToEngine();
         }, options);
 
-    auto& bridge = suite::StandaloneAudioBridge::instance();
-    if (mainBus.getNumChannels() >= 2) {
-        bridge.mixMetronomeIfEnabled(left, right, numSamples, getSampleRate());
-        const float* tapPtrs[2] = { left, right };
-        bridge.tapAudioBlock(tapPtrs, 2, numSamples);
+    if (isMonoMain) {
+        for (int i = 0; i < numSamples; ++i)
+            left[i] = 0.5f * (left[i] + monoScratchR_[static_cast<std::size_t>(i)]);
     }
+
+    auto& bridge = suite::StandaloneAudioBridge::instance();
+    bridge.mixMetronomeIfEnabled(left, isMonoMain ? nullptr : right, numSamples, getSampleRate());
+    const float* tapPtrs[2] = { left, isMonoMain ? left : right };
+    bridge.tapAudioBlock(tapPtrs, isMonoMain ? 1 : 2, numSamples);
 }
 
 juce::ValueTree OpenFruitAudioProcessor::makeStateTree() {
@@ -831,6 +846,11 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
         if (lockedTree.isValid())
             state.removeChild(lockedTree, nullptr);
 
+        const bool prevLock = extSettings_.rt.lockMasterSection;
+        const float prevDb = extSettings_.rt.masterVolumeDb;
+        const int prevLimMode = extSettings_.rt.limiterMode;
+        const float prevLimCeil = extSettings_.rt.limiterCeilingDb;
+
         if (!loadingSlot_) {
             restoreLockedParamsTree(lockedTree);
             midiCc_.restoreState(state);
@@ -838,6 +858,12 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
                 if (auto extXml = extTree.createXml()) {
                     suite::ExtendedSettings restored;
                     restored.fromXml(extXml.get());
+                    if (prevLock) {
+                        restored.rt.lockMasterSection = true;
+                        restored.rt.masterVolumeDb = prevDb;
+                        restored.rt.limiterMode = prevLimMode;
+                        restored.rt.limiterCeilingDb = prevLimCeil;
+                    }
                     extSettings_ = restored;
                     rtSettings_.publish(extSettings_.rt);
                 }
@@ -852,10 +878,13 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
             state.removeChild(files, nullptr);
 
         std::vector<std::pair<juce::RangedAudioParameter*, float>> preserved;
-        if (loadingSlot_) {
+        if (loadingSlot_ || prevLock) {
             for (auto* param : getParameters()) {
                 if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(param)) {
-                    if (isParamLocked(ranged->getParameterID()))
+                    const auto id = ranged->getParameterID();
+                    const bool keepForLock = loadingSlot_ && isParamLocked(id);
+                    const bool keepForMaster = prevLock && (id == openfruit::params::kMasterVol || id == openfruit::params::kOutputDb);
+                    if (keepForLock || keepForMaster)
                         preserved.emplace_back(ranged, ranged->getValue());
                 }
             }
