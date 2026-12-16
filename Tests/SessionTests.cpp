@@ -409,3 +409,77 @@ TEST_CASE("LastSessionState recalls kit, parameter edits, and pattern edits acro
 
     stateFile.deleteFile();
 }
+
+TEST_CASE("openFruit mono/partial-bus buffer bounds safety and lockMasterSection recall", "[plugin][mono][masterlock]") {
+    OpenFruitAudioProcessor proc;
+    proc.prepareToPlay(48000.0, 512);
+
+    // 1-channel buffer (128 and 2048 samples) under stereo main bus must render finite mono audio without OOB
+    for (int n : { 128, 2048 }) {
+        juce::AudioBuffer<float> mono(1, n);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(120)), 0);
+        proc.processBlock(mono, midi);
+        float peak = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float s = mono.getSample(0, i);
+            REQUIRE(std::isfinite(s));
+            peak = std::max(peak, std::abs(s));
+        }
+        CHECK(peak > 0.005f);
+    }
+
+    // 2-channel buffer with aux buses enabled must not OOB
+    auto layout = proc.getBusesLayout();
+    for (int b = 1; b < layout.outputBuses.size(); ++b)
+        layout.outputBuses.getReference(b) = juce::AudioChannelSet::stereo();
+    if (proc.checkBusesLayoutSupported(layout))
+        proc.setBusesLayout(layout);
+    {
+        juce::AudioBuffer<float> twoCh(2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(110)), 0);
+        proc.processBlock(twoCh, midi);
+        CHECK(twoCh.getMagnitude(0, 256) > 0.005f);
+    }
+
+    // lockMasterSection preserves master volume, output dB, and limiter settings across setStateInformation() and program changes
+    auto setVal = [](OpenFruitAudioProcessor& p, const char* id, float v) {
+        auto* param = p.getAPVTS().getParameter(id);
+        REQUIRE(param != nullptr);
+        param->setValueNotifyingHost(param->convertTo0to1(v));
+    };
+    OpenFruitAudioProcessor src;
+    setVal(src, params::kMasterVol, 0.95f);
+    setVal(src, params::kOutputDb, 3.0f);
+    auto extSrc = src.extendedSettings();
+    extSrc.rt.lockMasterSection = false;
+    extSrc.rt.masterVolumeDb = 1.5f;
+    extSrc.rt.limiterMode = 0;
+    extSrc.rt.limiterCeilingDb = -0.1f;
+    src.applyExtendedSettings(extSrc);
+    juce::MemoryBlock state;
+    src.getStateInformation(state);
+
+    OpenFruitAudioProcessor dst;
+    setVal(dst, params::kMasterVol, 0.42f);
+    setVal(dst, params::kOutputDb, -4.5f);
+    auto extDst = dst.extendedSettings();
+    extDst.rt.lockMasterSection = true;
+    extDst.rt.masterVolumeDb = -5.0f;
+    extDst.rt.limiterMode = 2;
+    extDst.rt.limiterCeilingDb = -1.6f;
+    dst.applyExtendedSettings(extDst);
+
+    dst.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(dst.extendedSettings().rt.lockMasterSection);
+    CHECK_THAT(dst.extendedSettings().rt.masterVolumeDb, Catch::Matchers::WithinAbs(-5.0f, 0.05f));
+    CHECK(dst.extendedSettings().rt.limiterMode == 2);
+    CHECK_THAT(dst.extendedSettings().rt.limiterCeilingDb, Catch::Matchers::WithinAbs(-1.6f, 0.05f));
+    CHECK_THAT(dst.getAPVTS().getRawParameterValue(params::kMasterVol)->load(), Catch::Matchers::WithinAbs(0.42f, 0.02f));
+    CHECK_THAT(dst.getAPVTS().getRawParameterValue(params::kOutputDb)->load(), Catch::Matchers::WithinAbs(-4.5f, 0.1f));
+
+    dst.setCurrentProgram(1);
+    CHECK_THAT(dst.getAPVTS().getRawParameterValue(params::kMasterVol)->load(), Catch::Matchers::WithinAbs(0.42f, 0.02f));
+    CHECK_THAT(dst.getAPVTS().getRawParameterValue(params::kOutputDb)->load(), Catch::Matchers::WithinAbs(-4.5f, 0.1f));
+}

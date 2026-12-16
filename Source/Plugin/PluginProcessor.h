@@ -156,6 +156,7 @@ private:
     juce::File userBanksRoot_;
     juce::MemoryBlock lastLoadedBlock_;
     juce::MemoryBlock clipboardBlock_;
+    std::vector<float> monoScratchR_{ std::size_t{ 4096 }, 0.0f };
 
     openfruit::suite::LastSessionState lastSession_{ *this, "openFruit" };
 
