@@ -22,17 +22,30 @@ void processMidiBlock(core::FruitEngine& engine,
     const double quarterNotesPerSample = effectiveBpm / (effectiveSampleRate * 60.0);
     const auto renderSegment = [&](int start, int end) {
         if (end <= start) return;
-        const double segmentPpq = std::isfinite(ppqPosition)
-            ? ppqPosition + static_cast<double>(start) * quarterNotesPerSample
-            : ppqPosition;
-        core::TrackOutputChannels segOutputs{};
-        for (size_t t = 0; t < core::kMaxTracks; ++t) {
-            if (options.trackOutputs.left[t] != nullptr && options.trackOutputs.right[t] != nullptr) {
-                segOutputs.left[t] = options.trackOutputs.left[t] + start;
-                segOutputs.right[t] = options.trackOutputs.right[t] + start;
+        const bool monoChunked = (options.monoScratchRight != nullptr && options.monoScratchCapacity > 0);
+        int pos = start;
+        while (pos < end) {
+            const int chunk = monoChunked ? std::min(end - pos, options.monoScratchCapacity) : (end - pos);
+            const double segmentPpq = std::isfinite(ppqPosition)
+                ? ppqPosition + static_cast<double>(pos) * quarterNotesPerSample
+                : ppqPosition;
+            core::TrackOutputChannels segOutputs{};
+            for (size_t t = 0; t < core::kMaxTracks; ++t) {
+                if (options.trackOutputs.left[t] != nullptr && options.trackOutputs.right[t] != nullptr) {
+                    segOutputs.left[t] = options.trackOutputs.left[t] + pos;
+                    segOutputs.right[t] = options.trackOutputs.right[t] + pos;
+                }
             }
+            if (monoChunked) {
+                std::fill_n(options.monoScratchRight, static_cast<size_t>(chunk), 0.0f);
+                engine.process(left + pos, options.monoScratchRight, chunk, bpm, segmentPpq, isHostPlaying, segOutputs);
+                for (int i = 0; i < chunk; ++i)
+                    left[pos + i] = 0.5f * (left[pos + i] + options.monoScratchRight[i]);
+            } else {
+                engine.process(left + pos, right + pos, chunk, bpm, segmentPpq, isHostPlaying, segOutputs);
+            }
+            pos += chunk;
         }
-        engine.process(left + start, right + start, end - start, bpm, segmentPpq, isHostPlaying, segOutputs);
     };
 
     int renderedThrough = 0;

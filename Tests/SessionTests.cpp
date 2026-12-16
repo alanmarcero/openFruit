@@ -414,19 +414,26 @@ TEST_CASE("openFruit mono/partial-bus buffer bounds safety and lockMasterSection
     OpenFruitAudioProcessor proc;
     proc.prepareToPlay(48000.0, 512);
 
-    // 1-channel buffer (128 and 2048 samples) under stereo main bus must render finite mono audio without OOB
-    for (int n : { 128, 2048 }) {
+    // 1-channel buffer (128, 2048, and 8192 > monoScratchR_.size()) under stereo main bus must render finite mono audio without OOB or dropping samples
+    for (int n : { 128, 2048, 8192 }) {
         juce::AudioBuffer<float> mono(1, n);
         juce::MidiBuffer midi;
         midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(120)), 0);
+        if (n > 5000)
+            midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(120)), 5000);
         proc.processBlock(mono, midi);
         float peak = 0.0f;
+        float tailPeak = 0.0f;
         for (int i = 0; i < n; ++i) {
             const float s = mono.getSample(0, i);
             REQUIRE(std::isfinite(s));
             peak = std::max(peak, std::abs(s));
+            if (i >= 5000)
+                tailPeak = std::max(tailPeak, std::abs(s));
         }
         CHECK(peak > 0.005f);
+        if (n > 5000)
+            CHECK(tailPeak > 0.005f);
     }
 
     // 2-channel buffer with aux buses enabled must not OOB

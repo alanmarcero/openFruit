@@ -575,12 +575,8 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     const int bus0Ch = getChannelCountOfBus(false, 0);
     const int mainCh = std::min(totalBufCh, std::max(1, bus0Ch));
     const bool isMonoMain = (mainCh < 2);
-    if (isMonoMain && static_cast<std::size_t>(numSamples) > monoScratchR_.size())
-        return;
     float* left = buffer.getWritePointer(0);
-    float* right = isMonoMain ? monoScratchR_.data() : buffer.getWritePointer(1);
-    if (isMonoMain)
-        std::fill_n(monoScratchR_.data(), static_cast<std::size_t>(numSamples), 0.0f);
+    float* right = isMonoMain ? left : buffer.getWritePointer(1);
 
     openfruit::plugin::MidiBlockOptions options;
     options.midiChannelFilter = rt.midiChannelFilter;
@@ -590,6 +586,10 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     options.ignoreProgramChange = rt.ignoreProgramChange;
     options.scaleLockRoot = rt.scaleLockRoot;
     options.scaleLockType = rt.scaleLockType;
+    if (isMonoMain && !monoScratchR_.empty()) {
+        options.monoScratchRight = monoScratchR_.data();
+        options.monoScratchCapacity = static_cast<int>(monoScratchR_.size());
+    }
     const int numOutBuses = getBusCount(false);
     int chOff = bus0Ch;
     for (int bus = 1; bus < numOutBuses && (bus - 1) < openfruit::core::kMaxTracks; ++bus) {
@@ -629,11 +629,6 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             if (processor.midiCc_.applyCc(cc, value))
                 processor.syncParametersToEngine();
         }, options);
-
-    if (isMonoMain) {
-        for (int i = 0; i < numSamples; ++i)
-            left[i] = 0.5f * (left[i] + monoScratchR_[static_cast<std::size_t>(i)]);
-    }
 
     auto& bridge = suite::StandaloneAudioBridge::instance();
     bridge.mixMetronomeIfEnabled(left, isMonoMain ? nullptr : right, numSamples, getSampleRate());
