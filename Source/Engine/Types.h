@@ -1,0 +1,126 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace openfruit::engine {
+
+inline constexpr int kMaxTracks = 16;
+inline constexpr int kStepsPerPage = 16;
+inline constexpr int kNumPages = 4;
+inline constexpr int kNumSections = 4;
+inline constexpr int kVoicesPerTrack = 4;
+inline constexpr int kMaxRatchets = 8;
+inline constexpr int kMaxChokeGroup = 4;
+inline constexpr int kMinTune = -24;
+inline constexpr int kMaxTune = 24;
+inline constexpr std::array<int, 4> kTrackCountChoices { 4, 8, 12, 16 };
+
+// Pages are stored and serialised as 0..3 (A..D).
+enum class Page : int { A = 0, B = 1, C = 2, D = 3 };
+
+inline constexpr std::array<const char*, kNumPages> kPageNames { "A", "B", "C", "D" };
+
+// Step rate of one track. A page always holds 16 steps, so a page lasts 1, 1/2 or 1/4 bar.
+enum class StepRate : int { Sixteenth = 0, ThirtySecond = 1, SixtyFourth = 2 };
+
+inline constexpr std::array<double, 3> kStepsPerQuarter { 4.0, 8.0, 16.0 };
+
+enum class Theme : int { CyberpunkNeon = 0, FruityClassic = 1, SynthwaveOutrun = 2, AcidMatrix = 3 };
+
+inline constexpr std::array<const char*, 4> kThemeNames { "Cyberpunk Neon", "Fruity Classic", "Synthwave Outrun",
+                                                          "Acid Matrix" };
+
+struct StepData {
+    bool active = false;
+    float velocity = 0.85f;
+    int semitoneOffset = 0;
+    float probability = 1.0f;
+    int ratchets = 1;
+    float timingOffset = 0.0f;
+    float sampleStart = 0.0f;
+    float sampleEnd = 1.0f;
+    bool reverse = false;
+    int chokeGroup = 0;
+
+    // Float fields compare with a 1e-4 tolerance so serialised values round-trip as equal.
+    bool operator==(const StepData& other) const noexcept {
+        constexpr float tolerance = 1e-4f;
+        return active == other.active && semitoneOffset == other.semitoneOffset && ratchets == other.ratchets
+            && reverse == other.reverse && chokeGroup == other.chokeGroup
+            && std::abs(velocity - other.velocity) < tolerance
+            && std::abs(probability - other.probability) < tolerance
+            && std::abs(timingOffset - other.timingOffset) < tolerance
+            && std::abs(sampleStart - other.sampleStart) < tolerance
+            && std::abs(sampleEnd - other.sampleEnd) < tolerance;
+    }
+};
+
+// Clamps every field into its legal range: velocity 0..1 (NaN -> 0.85), tune -24..24,
+// probability 0..1 (NaN -> 1), ratchets 1..8, timing -0.5..0.5, start 0..0.999,
+// end start+0.001..1, choke 0..4.
+[[nodiscard]] inline StepData sanitized(StepData step) noexcept {
+    const float velocity = std::isfinite(step.velocity) ? step.velocity : 0.85f;
+    const float probability = std::isfinite(step.probability) ? step.probability : 1.0f;
+    const float timingOffset = std::isfinite(step.timingOffset) ? step.timingOffset : 0.0f;
+    const float sampleStart = std::isfinite(step.sampleStart) ? step.sampleStart : 0.0f;
+    const float sampleEnd = std::isfinite(step.sampleEnd) ? step.sampleEnd : 1.0f;
+    step.velocity = std::clamp(velocity, 0.0f, 1.0f);
+    step.semitoneOffset = std::clamp(step.semitoneOffset, kMinTune, kMaxTune);
+    step.probability = std::clamp(probability, 0.0f, 1.0f);
+    step.ratchets = std::clamp(step.ratchets, 1, kMaxRatchets);
+    step.timingOffset = std::clamp(timingOffset, -0.5f, 0.5f);
+    step.sampleStart = std::clamp(sampleStart, 0.0f, 0.999f);
+    step.sampleEnd = std::clamp(sampleEnd, step.sampleStart + 0.001f, 1.0f);
+    step.chokeGroup = std::clamp(step.chokeGroup, 0, kMaxChokeGroup);
+    return step;
+}
+
+using PageSteps = std::array<StepData, kStepsPerPage>;
+using TrackPages = std::array<PageSteps, kNumPages>;
+using Pattern = std::array<TrackPages, kMaxTracks>;
+
+struct SongSection {
+    Page page = Page::A;
+    int bars = 1;
+    bool fill = false;
+};
+
+using SongSections = std::array<SongSection, kNumSections>;
+
+struct SongPosition {
+    int section = 0;
+    int bar = 0;
+    Page page = Page::A;
+};
+
+// Per-track sound and timing settings. The processor copies them from the parameters each block.
+struct TrackSettings {
+    int midiChannel = 1;
+    float volume = 1.0f;
+    float pan = 0.0f;
+    int tune = 0;
+    StepRate rate = StepRate::Sixteenth;
+    float nudge = 0.0f;
+    float groove = 0.0f;
+    bool mute = false;
+    bool solo = false;
+    float lowPassHz = 20000.0f;
+    float highPassHz = 20.0f;
+    float drive = 0.0f;
+    float attackSeconds = 0.0f;
+    float decaySeconds = 0.0f;
+    float sustain = 1.0f;
+    float releaseSeconds = 0.0f;
+};
+
+struct GrooveSettings {
+    float swing = 0.0f;
+    float accentAmount = 0.0f;
+    int accentEvery = 4;
+    float humanize = 0.0f;
+};
+
+} // namespace openfruit::engine

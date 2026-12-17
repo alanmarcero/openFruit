@@ -1,0 +1,224 @@
+#include "Parameters.h"
+
+#include "Engine/Types.h"
+
+#include <array>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+namespace openfruit::params {
+namespace {
+
+juce::AudioParameterFloatAttributes percentAttributes(float scale, bool showPlus) {
+    return juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([scale, showPlus](float value, int) {
+            const int whole = juce::roundToInt(value * scale);
+            const juce::String sign = (showPlus && whole > 0) ? "+" : "";
+            return sign + juce::String(whole) + "%";
+        })
+        .withValueFromStringFunction([scale](const juce::String& text) { return text.getFloatValue() / scale; });
+}
+
+} // namespace
+
+juce::String trackId(TrackParam param, int track) {
+    static constexpr std::array<const char*, 16> kPrefixes {
+        "track_midi_ch_", "track_vol_",     "track_pan_",    "track_tune_",
+        "track_timing_",  "track_nudge_",   "track_groove_", "track_mute_",
+        "track_solo_",    "track_filter_",  "track_hpf_",    "track_drive_",
+        "track_attack_",  "track_decay_",   "track_sustain_","track_release_"
+    };
+    const auto index = static_cast<size_t>(param);
+    jassert(index < kPrefixes.size());
+    return juce::String(kPrefixes[index]) + juce::String(track);
+}
+
+juce::String sectionId(SectionParam param, int section) {
+    static constexpr std::array<const char*, 3> kPrefixes {
+        "song_section_page_", "song_section_bars_", "song_section_fill_"
+    };
+    const auto index = static_cast<size_t>(param);
+    jassert(index < kPrefixes.size());
+    return juce::String(kPrefixes[index]) + juce::String(section);
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+    params.reserve(278);
+
+    const auto decibels = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float value, int) -> juce::String {
+            const float rounded = std::round(value * 10.0f) / 10.0f;
+            if (rounded == 0.0f)
+                return "0.0 dB";
+            const juce::String sign = rounded > 0.0f ? "+" : "";
+            return sign + juce::String(rounded, 1) + " dB";
+        })
+        .withValueFromStringFunction([](const juce::String& text) { return text.getFloatValue(); });
+
+    const auto gain = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([toText = decibels.getStringFromValueFunction()](float value, int length) {
+            if (value <= 0.0f)
+                return juce::String("-inf dB");
+            return toText(juce::Decibels::gainToDecibels(value), length);
+        })
+        .withValueFromStringFunction([](const juce::String& text) {
+            if (text.trim().startsWithIgnoreCase("-inf"))
+                return 0.0f;
+            return juce::Decibels::decibelsToGain(text.getFloatValue());
+        });
+
+    const auto hertz = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float value, int) {
+            const int whole = juce::roundToInt(value);
+            if (whole < 1000)
+                return juce::String(whole) + " Hz";
+            return juce::String(value / 1000.0f, 2) + " kHz";
+        })
+        .withValueFromStringFunction([](const juce::String& text) {
+            if (text.containsIgnoreCase("k"))
+                return text.getFloatValue() * 1000.0f;
+            return text.getFloatValue();
+        });
+
+    const auto seconds = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float value, int) {
+            const float milliseconds = value * 1000.0f;
+            if (milliseconds < 9.95f)
+                return juce::String(milliseconds, 1) + " ms";
+            if (milliseconds < 999.5f)
+                return juce::String(juce::roundToInt(milliseconds)) + " ms";
+            return juce::String(value, 2) + " s";
+        })
+        .withValueFromStringFunction([](const juce::String& text) {
+            // Bare numbers parse as milliseconds to match sub-second display units.
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithIgnoreCase("s") && !trimmed.endsWithIgnoreCase("ms"))
+                return trimmed.getFloatValue();
+            return trimmed.getFloatValue() / 1000.0f;
+        });
+
+    const auto pan = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float value, int) {
+            const int amount = juce::roundToInt(std::abs(value) * 100.0f);
+            if (amount == 0)
+                return juce::String("C");
+            const juce::String side = value < 0.0f ? " L" : " R";
+            return juce::String(amount) + side;
+        })
+        .withValueFromStringFunction([](const juce::String& text) {
+            const float amount = text.retainCharacters("0123456789.").getFloatValue() / 100.0f;
+            if (text.containsIgnoreCase("l"))
+                return -amount;
+            if (text.containsIgnoreCase("r"))
+                return amount;
+            return text.getFloatValue() / 100.0f;
+        });
+
+    const auto tune = juce::AudioParameterIntAttributes()
+        .withStringFromValueFunction([](int semitones, int) {
+            const juce::String sign = semitones > 0 ? "+" : "";
+            return sign + juce::String(semitones) + " st";
+        })
+        .withValueFromStringFunction([](const juce::String& text) {
+            return text.retainCharacters("-0123456789").getIntValue();
+        });
+
+    const auto barsAttr = juce::AudioParameterIntAttributes().withStringFromValueFunction([](int bars, int) {
+        const juce::String unit = bars == 1 ? " bar" : " bars";
+        return juce::String(bars) + unit;
+    });
+
+    const juce::StringArray pageChoices { "Page A", "Page B", "Page C", "Page D" };
+    const juce::StringArray trackCountChoices { "4 Tracks", "8 Tracks", "12 Tracks", "16 Tracks" };
+    const juce::StringArray themeChoices { "Cyberpunk Neon", "Fruity Classic", "Synthwave Outrun", "Acid Matrix" };
+    const juce::StringArray timingChoices { "1/16", "1/32", "1/64" };
+
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(kPage, 1), "Active Page", pageChoices, 0));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(kTrackCount, 1), "Track Count", trackCountChoices, 1));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(kTheme, 1), "Color Theme", themeChoices, 0));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kMasterVol, 1), "Master Volume",
+        juce::NormalisableRange<float>(0.0f, 1.5f, 0.01f), 1.0f, gain));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kOutputDb, 1), "Output",
+        juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, decibels));
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(kSongMode, 1), "Song Mode", false));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kSwing, 1), "Swing",
+        juce::NormalisableRange<float>(0.0f, 0.5f, 0.001f), 0.0f, percentAttributes(100.0f, false)));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kAccentAmount, 1), "Accent Amount",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f, percentAttributes(100.0f, false)));
+    params.push_back(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID(kAccentEvery, 1), "Accent Every", 2, 16, 4));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(kHumanize, 1), "Humanize",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentAttributes(1.0f, false)));
+
+    for (int section = 0; section < engine::kNumSections; ++section) {
+        const juce::String sectionTitle = "Song Section " + juce::String(section + 1) + " ";
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID(sectionId(SectionParam::Page, section), 1), sectionTitle + "Page", pageChoices, section));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(sectionId(SectionParam::Bars, section), 1), sectionTitle + "Bars", 1, 32, 1, barsAttr));
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID(sectionId(SectionParam::Fill, section), 1), sectionTitle + "Fill", false));
+    }
+
+    for (int i = 0; i < engine::kMaxTracks; ++i) {
+        const juce::String prefix = "Track " + juce::String(i + 1) + " ";
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(trackId(TrackParam::MidiChannel, i), 1), prefix + "MIDI Channel", 1, 16, i + 1));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Volume, i), 1), prefix + "Volume",
+            juce::NormalisableRange<float>(0.0f, 1.5f, 0.01f), 1.0f, gain));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Pan, i), 1), prefix + "Pan",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f, pan));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(trackId(TrackParam::Tune, i), 1), prefix + "Tune", -24, 24, 0, tune));
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID(trackId(TrackParam::Timing, i), 1), prefix + "Timing", timingChoices, 0));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Nudge, i), 1), prefix + "Nudge",
+            juce::NormalisableRange<float>(-0.5f, 0.5f, 0.001f), 0.0f, percentAttributes(100.0f, true)));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Groove, i), 1), prefix + "Groove",
+            juce::NormalisableRange<float>(0.0f, 0.5f, 0.001f), 0.0f, percentAttributes(100.0f, false)));
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID(trackId(TrackParam::Mute, i), 1), prefix + "Mute", false));
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID(trackId(TrackParam::Solo, i), 1), prefix + "Solo", false));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::LowPass, i), 1), prefix + "Filter",
+            juce::NormalisableRange<float>(20.0f, 20000.0f, 1.0f, 0.35f), 20000.0f, hertz));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::HighPass, i), 1), prefix + "High-Pass",
+            juce::NormalisableRange<float>(20.0f, 2000.0f, 1.0f, 0.35f), 20.0f, hertz));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Drive, i), 1), prefix + "Drive",
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentAttributes(1.0f, false)));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Attack, i), 1), prefix + "Attack",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.001f), 0.0f, seconds));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Decay, i), 1), prefix + "Decay",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.001f), 0.0f, seconds));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Sustain, i), 1), prefix + "Sustain",
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, percentAttributes(1.0f, false)));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID(trackId(TrackParam::Release, i), 1), prefix + "Release",
+            juce::NormalisableRange<float>(0.0f, 20.0f, 0.001f), 0.0f, seconds));
+    }
+
+    return { params.begin(), params.end() };
+}
+
+} // namespace openfruit::params

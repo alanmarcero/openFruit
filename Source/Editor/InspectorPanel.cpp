@@ -1,0 +1,575 @@
+#include "InspectorPanel.h"
+#include "Engine/PitchAnalyzer.h"
+#include "FruitLookAndFeel.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace openfruit::editor {
+
+namespace {
+
+struct KnobSpec {
+    const char* shortLabel;
+    const char* title;
+    params::TrackParam param;
+    bool bipolar;
+    double skewCentre;
+};
+
+constexpr std::array<KnobSpec, 12> kTrackKnobSpecs {{
+    { "PITCH", "Pitch", params::TrackParam::Tune, true, 0.0 },
+    { "LEVEL", "Level", params::TrackParam::Volume, false, 0.0 },
+    { "PAN", "Pan", params::TrackParam::Pan, true, 0.0 },
+    { "DRIVE", "Drive", params::TrackParam::Drive, false, 0.0 },
+    { "NUDGE", "Nudge", params::TrackParam::Nudge, true, 0.0 },
+    { "GROOVE", "Groove", params::TrackParam::Groove, false, 0.0 },
+    { "HIGH-PASS", "High-pass", params::TrackParam::HighPass, false, 0.0 },
+    { "LOW-PASS", "Low-pass", params::TrackParam::LowPass, false, 0.0 },
+    { "ATTACK", "Attack", params::TrackParam::Attack, false, 0.5 },
+    { "DECAY", "Decay", params::TrackParam::Decay, false, 0.5 },
+    { "SUSTAIN", "Sustain", params::TrackParam::Sustain, false, 0.0 },
+    { "RELEASE", "Release", params::TrackParam::Release, false, 1.0 },
+}};
+
+} // namespace
+
+InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry& registry)
+    : processor_(processor),
+      registry_(registry),
+      palette_(getPalette(engine::Theme::CyberpunkNeon)) {
+
+    tabSeg_.configure({ "TRACK", "STEP" },
+                      { "Track inspector", "Step inspector" },
+                      { "Inspect track voice, filters, and envelope", "Inspect selected step trim, pitch, ratchets, and choke" });
+    tabSeg_.onSelect = [this](int index) {
+        setTab(index == 1 ? Tab::Step : Tab::Track);
+    };
+    addAndMakeVisible(tabSeg_);
+
+    addAndMakeVisible(trackPage_);
+
+    trackIndexBadge_.setJustificationType(juce::Justification::centred);
+    trackIndexBadge_.setFont(fonts_->mono(12.0f));
+    trackPage_.addAndMakeVisible(trackIndexBadge_);
+
+    trackSampleLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackSampleLabel_.setFont(fonts_->label(13.0f));
+    trackPage_.addAndMakeVisible(trackSampleLabel_);
+
+    prevTrackBtn_.setTitle("Previous track");
+    prevTrackBtn_.setTooltip("Select previous track");
+    prevTrackBtn_.getProperties().set(prop::kSmallButton, true);
+    prevTrackBtn_.onClick = [this] {
+        if (onStepTrack)
+            onStepTrack((trackIdx_ - 1 + visibleTrackCount_) % visibleTrackCount_);
+    };
+    trackPage_.addAndMakeVisible(prevTrackBtn_);
+
+    nextTrackBtn_.setTitle("Next track");
+    nextTrackBtn_.setTooltip("Select next track");
+    nextTrackBtn_.getProperties().set(prop::kSmallButton, true);
+    nextTrackBtn_.onClick = [this] {
+        if (onStepTrack)
+            onStepTrack((trackIdx_ + 1) % visibleTrackCount_);
+    };
+    trackPage_.addAndMakeVisible(nextTrackBtn_);
+
+    browseBtn_.setTitle("Browse");
+    browseBtn_.setTooltip("Choose a sample for this track");
+    browseBtn_.getProperties().set(prop::kSmallButton, true);
+    browseBtn_.onClick = [this] {
+        if (onBrowseTrack)
+            onBrowseTrack(trackIdx_);
+    };
+    trackPage_.addAndMakeVisible(browseBtn_);
+
+    trackWaveform_.setTitle("Track waveform");
+    trackWaveform_.setTooltip("Waveform and detected pitch for the selected track");
+    trackPage_.addAndMakeVisible(trackWaveform_);
+
+    midiChLabel_.setText("MIDI", juce::dontSendNotification);
+    midiChLabel_.setFont(fonts_->label(10.5f));
+    midiChLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackPage_.addAndMakeVisible(midiChLabel_);
+
+    for (int ch = 1; ch <= 16; ++ch)
+        midiChBox_.addItem("Ch " + juce::String(ch), ch);
+    midiChBox_.setTitle("MIDI input");
+    midiChBox_.setTooltip("Incoming MIDI channel for this track");
+    trackPage_.addAndMakeVisible(midiChBox_);
+
+    stepRateSeg_.configure({ "1/16", "1/32", "1/64" },
+                           { "1/16 step rate", "1/32 step rate", "1/64 step rate" },
+                           { "Set step rate to 1/16", "Set step rate to 1/32", "Set step rate to 1/64" },
+                           true);
+    trackPage_.addAndMakeVisible(stepRateSeg_);
+
+    for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
+        const auto& spec = kTrackKnobSpecs[i];
+        trackKnobs_[i] = std::make_unique<FruitKnob>(spec.shortLabel, spec.title,
+                                                     juce::String(spec.title) + " for track 1", spec.bipolar);
+        trackPage_.addAndMakeVisible(*trackKnobs_[i]);
+    }
+
+    addChildComponent(stepPage_);
+
+    stepHeaderLabel_.setFont(fonts_->title(13.5f));
+    stepHeaderLabel_.setJustificationType(juce::Justification::centredLeft);
+    stepPage_.addAndMakeVisible(stepHeaderLabel_);
+
+    stepActiveBtn_.setTitle("Step active");
+    stepActiveBtn_.setTooltip("Enable or disable this step");
+    stepActiveBtn_.getProperties().set(prop::kSmallButton, true);
+    stepActiveBtn_.onClick = [this] {
+        if (suppressStepCallbacks_)
+            return;
+        const bool nextActive = stepActiveBtn_.getToggleState();
+        applyStepChange([nextActive](engine::StepData& step) { step.active = nextActive; });
+    };
+    stepPage_.addAndMakeVisible(stepActiveBtn_);
+
+    stepWaveform_.setTrimEditable(true);
+    stepWaveform_.setTitle("Step trim waveform");
+    stepWaveform_.setTooltip("Drag start and end handles to trim playback for this step (double-click to reset)");
+    stepWaveform_.onTrimBegan = [this] { beginStepGesture(); };
+    stepWaveform_.onTrimChanged = [this](float start, float end) {
+        auto step = processor_.engine().step(trackIdx_, shownPage_, stepIdx_);
+        step.sampleStart = start;
+        step.sampleEnd = end;
+        processor_.engine().setStep(trackIdx_, shownPage_, stepIdx_, step);
+    };
+    stepWaveform_.onTrimEnded = [this] { commitStepGesture(); };
+    stepPage_.addAndMakeVisible(stepWaveform_);
+
+    const auto configureStepSlider = [this](juce::Label& lbl, const juce::String& cap,
+                                            juce::Slider& slider, const juce::String& title,
+                                            const juce::String& tip, double lo, double hi, double step,
+                                            double def, bool bipolar) {
+        lbl.setText(cap, juce::dontSendNotification);
+        lbl.setJustificationType(juce::Justification::centred);
+        lbl.setFont(fonts_->label(11.0f).withExtraKerningFactor(0.07f));
+        lbl.setBorderSize(juce::BorderSize<int>(0));
+        stepPage_.addAndMakeVisible(lbl);
+
+        slider.setSliderStyle(juce::Slider::RotaryVerticalDrag);
+        slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 68, 13);
+        slider.setRange(lo, hi, step);
+        slider.setValue(def, juce::dontSendNotification);
+        slider.setDoubleClickReturnValue(true, def);
+        slider.setMouseDragSensitivity(180);
+        slider.setVelocityModeParameters(0.35, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
+        slider.setTitle(title);
+        slider.setTooltip(tip);
+        slider.getProperties().set(prop::kBipolarKnob, bipolar);
+        slider.onDragStart = [this] { beginStepGesture(); };
+        slider.onValueChange = [this] {
+            if (suppressStepCallbacks_)
+                return;
+            const bool singleEdit = !stepGestureOpen_;
+            if (singleEdit)
+                beginStepGesture();
+            auto step = processor_.engine().step(trackIdx_, shownPage_, stepIdx_);
+            step.velocity = static_cast<float>(velSlider_.getValue()) / 100.0f;
+            step.probability = static_cast<float>(probSlider_.getValue()) / 100.0f;
+            step.semitoneOffset = juce::roundToInt(pitchSlider_.getValue());
+            step.timingOffset = static_cast<float>(timingSlider_.getValue()) / 100.0f;
+            processor_.engine().setStep(trackIdx_, shownPage_, stepIdx_, step);
+            if (singleEdit)
+                commitStepGesture();
+        };
+        slider.onDragEnd = [this] { commitStepGesture(); };
+        stepPage_.addAndMakeVisible(slider);
+    };
+
+    configureStepSlider(velLabel_, "VELOCITY", velSlider_, "Step velocity", "Step trigger velocity", 0.0, 100.0, 1.0, 85.0, false);
+    configureStepSlider(probLabel_, "PROB", probSlider_, "Step probability", "Chance that this step triggers", 0.0, 100.0, 1.0, 100.0, false);
+    configureStepSlider(pitchLabel_, "PITCH", pitchSlider_, "Step pitch", "Per-step semitone offset (-24 to +24)", -24.0, 24.0, 1.0, 0.0, true);
+    configureStepSlider(timingLabel_, "TIMING", timingSlider_, "Step timing", "Micro-timing offset within the step (-50% to +50%)", -50.0, 50.0, 1.0, 0.0, true);
+
+    velSlider_.textFromValueFunction = [](double v) { return juce::String(juce::roundToInt(v)) + "%"; };
+    probSlider_.textFromValueFunction = [](double v) { return juce::String(juce::roundToInt(v)) + "%"; };
+    pitchSlider_.textFromValueFunction = [](double v) {
+        const int st = juce::roundToInt(v);
+        juce::String prefix;
+        if (st > 0)
+            prefix = "+";
+        return prefix + juce::String(st) + " st";
+    };
+    timingSlider_.textFromValueFunction = [](double v) {
+        const int pct = juce::roundToInt(v);
+        juce::String prefix;
+        if (pct > 0)
+            prefix = "+";
+        return prefix + juce::String(pct) + "%";
+    };
+    velSlider_.updateText();
+    probSlider_.updateText();
+    pitchSlider_.updateText();
+    timingSlider_.updateText();
+
+    ratchetsLabel_.setText("RATCHETS", juce::dontSendNotification);
+    ratchetsLabel_.setFont(fonts_->label(11.5f).withExtraKerningFactor(0.08f));
+    ratchetsLabel_.setJustificationType(juce::Justification::centredLeft);
+    stepPage_.addAndMakeVisible(ratchetsLabel_);
+
+    ratchetsSeg_.configure(
+        { "1", "2", "3", "4", "5", "6", "7", "8" },
+        { "1 ratchet", "2 ratchets", "3 ratchets", "4 ratchets", "5 ratchets", "6 ratchets", "7 ratchets", "8 ratchets" },
+        { "1 hit", "2 ratchets", "3 ratchets", "4 ratchets", "5 ratchets", "6 ratchets", "7 ratchets", "8 ratchets" },
+        true);
+    ratchetsSeg_.onSelect = [this](int index) {
+        if (suppressStepCallbacks_)
+            return;
+        const int count = index + 1;
+        applyStepChange([count](engine::StepData& step) { step.ratchets = count; });
+    };
+    stepPage_.addAndMakeVisible(ratchetsSeg_);
+
+    chokeLabel_.setText("CHOKE GROUP", juce::dontSendNotification);
+    chokeLabel_.setFont(fonts_->label(11.5f).withExtraKerningFactor(0.08f));
+    chokeLabel_.setJustificationType(juce::Justification::centredLeft);
+    stepPage_.addAndMakeVisible(chokeLabel_);
+
+    chokeSeg_.configure(
+        { "Off", "1", "2", "3", "4" },
+        { "Choke off", "Choke group 1", "Choke group 2", "Choke group 3", "Choke group 4" },
+        { "No choke group", "Assign step to choke group 1", "Assign step to choke group 2",
+          "Assign step to choke group 3", "Assign step to choke group 4" });
+    chokeSeg_.onSelect = [this](int index) {
+        if (suppressStepCallbacks_)
+            return;
+        applyStepChange([index](engine::StepData& step) { step.chokeGroup = index; });
+    };
+    stepPage_.addAndMakeVisible(chokeSeg_);
+
+    reverseBtn_.setTitle("Reverse");
+    reverseBtn_.setTooltip("Play this step backwards");
+    reverseBtn_.getProperties().set(prop::kSmallButton, true);
+    reverseBtn_.onClick = [this] {
+        if (suppressStepCallbacks_)
+            return;
+        const bool nextRev = reverseBtn_.getToggleState();
+        applyStepChange([nextRev](engine::StepData& step) { step.reverse = nextRev; });
+    };
+    stepPage_.addAndMakeVisible(reverseBtn_);
+
+    resetStepBtn_.setTitle("Reset step");
+    resetStepBtn_.setTooltip("Reset step probability, pitch, timing, ratchets, trim, reverse, and choke");
+    resetStepBtn_.getProperties().set(prop::kSmallButton, true);
+    resetStepBtn_.onClick = [this] {
+        applyStepChange([](engine::StepData& step) {
+            engine::StepData defaults;
+            defaults.active = step.active;
+            defaults.velocity = step.velocity;
+            step = defaults;
+        });
+    };
+    stepPage_.addAndMakeVisible(resetStepBtn_);
+
+    bindTrackControls();
+    setPalette(palette_);
+    refreshFromState();
+}
+
+InspectorPanel::~InspectorPanel() {
+    registry_.unregisterControl(&midiChBox_);
+    registry_.unregisterControl(&stepRateSeg_);
+}
+
+void InspectorPanel::setPalette(const Palette& palette) {
+    palette_ = palette;
+    tabSeg_.setAccentColour(palette.accentPrimary);
+    trackIndexBadge_.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+    trackIndexBadge_.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
+    trackIndexBadge_.setColour(juce::Label::textColourId, palette.accentPrimary);
+    trackSampleLabel_.setColour(juce::Label::textColourId, palette.text);
+    midiChLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    stepRateSeg_.setAccentColour(palette.accentPrimary);
+    trackWaveform_.setPalette(palette);
+    for (auto& knob : trackKnobs_) {
+        knob->setPalette(palette);
+        knob->setAccentColour(palette.accentPrimary);
+    }
+
+    stepHeaderLabel_.setColour(juce::Label::textColourId, palette.text);
+    stepWaveform_.setPalette(palette);
+    for (auto* lbl : { &velLabel_, &probLabel_, &pitchLabel_, &timingLabel_, &ratchetsLabel_, &chokeLabel_ })
+        lbl->setColour(juce::Label::textColourId, palette.textDim);
+    for (auto* slider : { &velSlider_, &probSlider_, &pitchSlider_, &timingSlider_ })
+        slider->setColour(juce::Slider::rotarySliderFillColourId, palette.accentPrimary);
+    ratchetsSeg_.setAccentColour(palette.accentPrimary);
+    chokeSeg_.setAccentColour(palette.accentSecondary);
+    reverseBtn_.setColour(juce::TextButton::buttonOnColourId, palette.accentSecondary);
+    repaint();
+}
+
+void InspectorPanel::setTab(Tab tab) {
+    if (activeTab_ == tab)
+        return;
+    activeTab_ = tab;
+    tabSeg_.setSelectedIndex(tab == Tab::Step ? 1 : 0, juce::dontSendNotification);
+    trackPage_.setVisible(tab == Tab::Track);
+    stepPage_.setVisible(tab == Tab::Step);
+    refreshFromState();
+}
+
+void InspectorPanel::setTarget(int trackIdx, engine::Page page, int stepIdx, int visibleTrackCount) {
+    visibleTrackCount_ = std::clamp(visibleTrackCount, 4, engine::kMaxTracks);
+    const int clampedTrack = std::clamp(trackIdx, 0, visibleTrackCount_ - 1);
+    const int clampedStep = std::clamp(stepIdx, 0, engine::kStepsPerPage - 1);
+    const bool trackChanged = clampedTrack != trackIdx_;
+
+    trackIdx_ = clampedTrack;
+    shownPage_ = page;
+    stepIdx_ = clampedStep;
+
+    if (trackChanged)
+        bindTrackControls();
+    refreshFromState();
+}
+
+void InspectorPanel::bindTrackControls() {
+    const auto midiParamId = params::trackId(params::TrackParam::MidiChannel, trackIdx_);
+    midiChAttachment_.reset();
+    if (auto* param = processor_.apvts().getParameter(midiParamId)) {
+        midiChAttachment_ = std::make_unique<juce::ParameterAttachment>(*param,
+            [this](float value) {
+                midiChBox_.setSelectedId(juce::jlimit(1, 16, juce::roundToInt(value)), juce::dontSendNotification);
+            });
+        midiChAttachment_->sendInitialUpdate();
+        midiChBox_.onChange = [this] {
+            midiChAttachment_->setValueAsCompleteGesture(static_cast<float>(midiChBox_.getSelectedId()));
+        };
+    }
+    bindComboControl(midiChBox_, processor_, midiParamId, &registry_);
+
+    const auto timingParamId = params::trackId(params::TrackParam::Timing, trackIdx_);
+    stepRateSeg_.bindChoiceParameter(processor_, timingParamId, &registry_);
+    const int timingVal = juce::jlimit(0, 2, juce::roundToInt(processor_.midiCc().valueFor(timingParamId)));
+    stepRateSeg_.setSelectedIndex(timingVal, juce::dontSendNotification);
+
+    for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
+        const auto& spec = kTrackKnobSpecs[i];
+        const auto paramId = params::trackId(spec.param, trackIdx_);
+        trackKnobs_[i]->slider().setTooltip(juce::String(spec.title) + " for track " + juce::String(trackIdx_ + 1));
+        trackKnobs_[i]->bindParameter(processor_, paramId, &registry_, spec.skewCentre);
+    }
+}
+
+void InspectorPanel::refreshFromState() {
+    refreshTrackView();
+    refreshStepView();
+}
+
+void InspectorPanel::refreshTrackView() {
+    trackIndexBadge_.setText(juce::String(trackIdx_ + 1).paddedLeft('0', 2), juce::dontSendNotification);
+
+    const auto& engine = processor_.engine();
+    auto sample = engine.auditionSample(trackIdx_);
+    if (sample == nullptr)
+        sample = engine.sample(trackIdx_);
+
+    juce::String name = "Track " + juce::String(trackIdx_ + 1);
+    juce::String badge;
+    if (sample != nullptr) {
+        if (!sample->name.empty())
+            name = sample->name;
+        juce::String note = sample->tone.noteName;
+        if (!sample->tone.hasClearTone)
+            note = "~" + note;
+        badge = note + " | " + juce::String(engine::formatDuration(sample->tone));
+    }
+
+    trackSampleLabel_.setText(name, juce::dontSendNotification);
+    if (sample != lastWaveSample_) {
+        lastWaveSample_ = sample;
+        trackWaveform_.setSample(sample);
+        stepWaveform_.setSample(sample);
+    }
+    trackWaveform_.setOverlayBadge(badge);
+
+    const int timingVal = juce::jlimit(
+        0, 2,
+        juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::Timing, trackIdx_))));
+    stepRateSeg_.setSelectedIndex(timingVal, juce::dontSendNotification);
+}
+
+void InspectorPanel::refreshStepView() {
+    const auto nextHeader = "Step " + juce::String(stepIdx_ + 1) + " | Track "
+        + juce::String(trackIdx_ + 1).paddedLeft('0', 2);
+    if (stepGestureOpen_) {
+        stepHeaderLabel_.setText(nextHeader, juce::dontSendNotification);
+        return;
+    }
+
+    const auto step = processor_.engine().step(trackIdx_, shownPage_, stepIdx_);
+    if (step == lastDisplayedStep_ && stepHeaderLabel_.getText() == nextHeader)
+        return;
+    stepHeaderLabel_.setText(nextHeader, juce::dontSendNotification);
+    lastDisplayedStep_ = step;
+
+    const juce::ScopedValueSetter<bool> guard(suppressStepCallbacks_, true);
+    stepActiveBtn_.setToggleState(step.active, juce::dontSendNotification);
+    stepWaveform_.setTrimRegion(step.sampleStart, step.sampleEnd, step.reverse);
+    juce::String trimBadge;
+    if (step.sampleStart > 0.005f || step.sampleEnd < 0.995f) {
+        trimBadge = juce::String(juce::roundToInt(step.sampleStart * 100.0f)) + "% - "
+            + juce::String(juce::roundToInt(step.sampleEnd * 100.0f)) + "%";
+    }
+    stepWaveform_.setOverlayBadge(trimBadge);
+    velSlider_.setValue(std::round(step.velocity * 100.0f), juce::dontSendNotification);
+    probSlider_.setValue(std::round(step.probability * 100.0f), juce::dontSendNotification);
+    pitchSlider_.setValue(step.semitoneOffset, juce::dontSendNotification);
+    timingSlider_.setValue(std::round(step.timingOffset * 100.0f), juce::dontSendNotification);
+    ratchetsSeg_.setSelectedIndex(juce::jlimit(0, engine::kMaxRatchets - 1, step.ratchets - 1),
+                                  juce::dontSendNotification);
+    chokeSeg_.setSelectedIndex(juce::jlimit(0, engine::kMaxChokeGroup, step.chokeGroup),
+                               juce::dontSendNotification);
+    reverseBtn_.setToggleState(step.reverse, juce::dontSendNotification);
+}
+
+void InspectorPanel::applyStepChange(const std::function<void(engine::StepData&)>& mutator) {
+    auto& engine = processor_.engine();
+    const auto before = engine.step(trackIdx_, shownPage_, stepIdx_);
+    auto after = before;
+    mutator(after);
+    after = engine::sanitized(after);
+    if (after == before)
+        return;
+    engine.setStep(trackIdx_, shownPage_, stepIdx_, after);
+    refreshStepView();
+    if (onStepsEdited)
+        onStepsEdited({ { trackIdx_, shownPage_, stepIdx_, before, after } });
+}
+
+void InspectorPanel::beginStepGesture() {
+    if (stepGestureOpen_)
+        return;
+    stepGestureOpen_ = true;
+    stepBefore_ = processor_.engine().step(trackIdx_, shownPage_, stepIdx_);
+}
+
+void InspectorPanel::commitStepGesture() {
+    if (!stepGestureOpen_)
+        return;
+    stepGestureOpen_ = false;
+    const auto after = processor_.engine().step(trackIdx_, shownPage_, stepIdx_);
+    refreshStepView();
+    if (!(after == stepBefore_) && onStepsEdited)
+        onStepsEdited({ { trackIdx_, shownPage_, stepIdx_, stepBefore_, after } });
+}
+
+void InspectorPanel::paint(juce::Graphics& g) {
+    const auto card = getLocalBounds().toFloat();
+    g.setColour(palette_.panel);
+    g.fillRoundedRectangle(card, 8.0f);
+    g.setColour(palette_.panelEdge);
+    g.drawRoundedRectangle(card.reduced(0.5f), 8.0f, 1.0f);
+
+    if (trackPage_.isVisible()) {
+        const auto badge = trackIndexBadge_.getBoundsInParent().translated(trackPage_.getX(), trackPage_.getY()).toFloat();
+        g.setColour(palette_.surfaceWell);
+        g.fillRoundedRectangle(badge, 5.0f);
+        g.setColour(palette_.panelEdge);
+        g.drawRoundedRectangle(badge.reduced(0.5f), 5.0f, 1.0f);
+    }
+}
+
+void InspectorPanel::resized() {
+    auto area = getLocalBounds().reduced(10, 10);
+    tabSeg_.setBounds(area.removeFromTop(28));
+    area.removeFromTop(8);
+
+    trackPage_.setBounds(area);
+    stepPage_.setBounds(area);
+
+    // Track tab layout: distribute waveform and 4x3 knob grid evenly across inspector height.
+    {
+        auto tArea = trackPage_.getLocalBounds();
+        auto hdr = tArea.removeFromTop(28);
+        trackIndexBadge_.setBounds(hdr.removeFromLeft(28).reduced(0, 2));
+        hdr.removeFromLeft(6);
+        browseBtn_.setBounds(hdr.removeFromRight(72));
+        hdr.removeFromRight(4);
+        nextTrackBtn_.setBounds(hdr.removeFromRight(26));
+        hdr.removeFromRight(2);
+        prevTrackBtn_.setBounds(hdr.removeFromRight(26));
+        hdr.removeFromRight(6);
+        trackSampleLabel_.setBounds(hdr);
+
+        tArea.removeFromTop(8);
+        const int waveH = juce::jlimit(74, 146, tArea.getHeight() / 4);
+        trackWaveform_.setBounds(tArea.removeFromTop(waveH));
+
+        tArea.removeFromTop(10);
+        auto routeRow = tArea.removeFromTop(28);
+        midiChLabel_.setBounds(routeRow.removeFromLeft(34));
+        midiChBox_.setBounds(routeRow.removeFromLeft(86));
+        routeRow.removeFromLeft(8);
+        stepRateSeg_.setBounds(routeRow);
+
+        tArea.removeFromTop(12);
+        const int colW = (tArea.getWidth() - 6) / 4;
+        const int availH = juce::jmax(198, tArea.getHeight());
+        const int rowH = juce::jlimit(64, 108, (availH - 12) / 3);
+        const int rowGap = juce::jlimit(4, 24, (availH - rowH * 3) / 2);
+        for (size_t i = 0; i < trackKnobs_.size(); ++i) {
+            const int col = static_cast<int>(i % 4);
+            const int row = static_cast<int>(i / 4);
+            trackKnobs_[i]->setBounds(col * (colW + 2), tArea.getY() + row * (rowH + rowGap), colW, rowH);
+        }
+    }
+
+    // Step tab layout: compact cohesive grouping with proportional waveform and controls.
+    {
+        auto sArea = stepPage_.getLocalBounds();
+        auto hdr = sArea.removeFromTop(28);
+        stepActiveBtn_.setBounds(hdr.removeFromRight(54));
+        hdr.removeFromRight(8);
+        stepHeaderLabel_.setBounds(hdr);
+
+        sArea.removeFromTop(8);
+        const int waveH = juce::jlimit(74, 146, sArea.getHeight() / 4);
+        stepWaveform_.setBounds(sArea.removeFromTop(waveH));
+
+        const int extra = juce::jmax(0, sArea.getHeight() - 250);
+        const int gap = juce::jlimit(8, 18, 8 + extra / 10);
+
+        sArea.removeFromTop(gap);
+        const int colW = (sArea.getWidth() - 6) / 4;
+        const int knobRowH = juce::jlimit(70, 96, 70 + extra / 6);
+        auto knobRow = sArea.removeFromTop(knobRowH);
+        const std::array<std::pair<juce::Label*, juce::Slider*>, 4> stepKnobs {{
+            { &velLabel_, &velSlider_ },
+            { &probLabel_, &probSlider_ },
+            { &pitchLabel_, &pitchSlider_ },
+            { &timingLabel_, &timingSlider_ },
+        }};
+        for (int c = 0; c < 4; ++c) {
+            auto cell = juce::Rectangle<int>(knobRow.getX() + c * (colW + 2), knobRow.getY(), colW, knobRowH);
+            stepKnobs[static_cast<size_t>(c)].first->setBounds(cell.removeFromTop(13));
+            stepKnobs[static_cast<size_t>(c)].second->setTextBoxStyle(juce::Slider::TextBoxBelow, false, colW, 13);
+            stepKnobs[static_cast<size_t>(c)].second->setBounds(cell);
+        }
+
+        sArea.removeFromTop(gap);
+        ratchetsLabel_.setBounds(sArea.removeFromTop(15));
+        sArea.removeFromTop(2);
+        ratchetsSeg_.setBounds(sArea.removeFromTop(28));
+
+        sArea.removeFromTop(gap);
+        chokeLabel_.setBounds(sArea.removeFromTop(15));
+        sArea.removeFromTop(2);
+        chokeSeg_.setBounds(sArea.removeFromTop(28));
+
+        sArea.removeFromTop(gap + 2);
+        auto bottomRow = sArea.removeFromTop(30);
+        const int halfW = (bottomRow.getWidth() - 8) / 2;
+        reverseBtn_.setBounds(bottomRow.removeFromLeft(halfW));
+        bottomRow.removeFromLeft(8);
+        resetStepBtn_.setBounds(bottomRow);
+    }
+}
+
+} // namespace openfruit::editor

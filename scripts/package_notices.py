@@ -11,6 +11,11 @@ for pattern in ("README*", "LICENSE*", "NOTICE*", "THIRD_PARTY*"):
         if source.is_file():
             shutil.copy2(source, package / source.name)
 
+for source in Path("assets/fonts").glob("OFL-*.txt"):
+    target = package / "licenses" / "fonts" / source.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+
 juce = Path("build/_deps/juce-src")
 if not (juce / "LICENSE.md").is_file():
     # If using local cache or alternative path, check fallback

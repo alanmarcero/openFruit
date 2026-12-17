@@ -1,0 +1,781 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include "Editor/PluginEditor.h"
+#include "Engine/ToneCache.h"
+#include "Processor/PluginProcessor.h"
+
+#include <algorithm>
+#include <set>
+#include <vector>
+
+namespace {
+
+using namespace openfruit::editor;
+
+std::unique_ptr<OpenFruitAudioProcessorEditor> openEditor(OpenFruitAudioProcessor& processor) {
+    auto editor = std::unique_ptr<OpenFruitAudioProcessorEditor>(
+        static_cast<OpenFruitAudioProcessorEditor*>(processor.createEditor()));
+    editor->refresh();
+    return editor;
+}
+
+juce::Button* findButton(juce::Component& parent, const juce::String& text) {
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible())
+            continue;
+        if (auto* button = dynamic_cast<juce::Button*>(child)) {
+            if (button->getButtonText() == text || button->getTitle() == text)
+                return button;
+        }
+        if (auto* found = findButton(*child, text))
+            return found;
+    }
+    return nullptr;
+}
+
+template <typename Type>
+Type* findVisible(juce::Component& parent, const juce::String& name = {}) {
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible())
+            continue;
+        if (auto* match = dynamic_cast<Type*>(child)) {
+            if (name.isEmpty() || child->getName() == name || child->getTitle() == name)
+                return match;
+        }
+        if (auto* found = findVisible<Type>(*child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+juce::MouseEvent mouseAt(juce::Component& target, juce::ModifierKeys modifiers, int clicks = 1) {
+    const auto position = target.getLocalBounds().getCentre().toFloat();
+    const auto now = juce::Time::getCurrentTime();
+    return { juce::Desktop::getInstance().getMainMouseSource(), position, modifiers, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+             &target, &target, now, position, now, clicks, false };
+}
+
+void click(juce::Component& target, int clicks = 1,
+           juce::ModifierKeys modifiers = juce::ModifierKeys::leftButtonModifier) {
+    const auto event = mouseAt(target, modifiers, clicks);
+    target.mouseDown(event);
+    target.mouseUp(event);
+    if (clicks == 2)
+        target.mouseDoubleClick(event);
+}
+
+juce::Slider* findSliderWithTooltip(juce::Component& parent, const juce::String& prefix) {
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible())
+            continue;
+        if (auto* slider = dynamic_cast<juce::Slider*>(child)) {
+            if (slider->getTooltip().startsWith(prefix))
+                return slider;
+        }
+        if (auto* found = findSliderWithTooltip(*child, prefix))
+            return found;
+    }
+    return nullptr;
+}
+
+juce::String describe(juce::Component& component) {
+    if (auto* button = dynamic_cast<juce::Button*>(&component)) {
+        auto label = button->getButtonText();
+        if (label.isEmpty())
+            label = button->getTitle();
+        return "button '" + label + "'";
+    }
+    if (component.getTitle().isNotEmpty())
+        return component.getTitle();
+    if (component.getName().isNotEmpty())
+        return component.getName();
+    return typeid(component).name();
+}
+
+void checkLayout(juce::Component& parent, juce::StringArray& problems) {
+    juce::Array<juce::Component*> placed;
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible())
+            continue;
+        if (auto* button = dynamic_cast<juce::Button*>(child)) {
+            if (button->getWidth() < 24 || button->getHeight() < 24)
+                problems.add(describe(*button) + " too small: " + juce::String(button->getWidth()) + "x"
+                             + juce::String(button->getHeight()));
+            if (button->getTooltip().isEmpty())
+                problems.add(describe(*button) + " has no tooltip");
+            if (button->getTitle().isEmpty())
+                problems.add(describe(*button) + " has no accessibility title");
+        }
+        if (auto* slider = dynamic_cast<juce::Slider*>(child)) {
+            if (slider->getSliderStyle() == juce::Slider::LinearHorizontal
+                && slider->getWidth() - slider->getTextBoxWidth() < 48)
+                problems.add(describe(*slider) + " has a short track");
+            if (slider->getTooltip().isEmpty())
+                problems.add(describe(*slider) + " has no tooltip");
+            if (slider->getTitle().isEmpty())
+                problems.add(describe(*slider) + " has no accessibility title");
+        }
+        if (auto* combo = dynamic_cast<juce::ComboBox*>(child)) {
+            if (combo->getTooltip().isEmpty())
+                problems.add(describe(*combo) + " has no tooltip");
+            if (combo->getTitle().isEmpty())
+                problems.add(describe(*combo) + " has no accessibility title");
+        }
+        const bool floatsAbove = dynamic_cast<juce::ResizableCornerComponent*>(child) != nullptr
+            || dynamic_cast<juce::TooltipWindow*>(child) != nullptr
+            || dynamic_cast<openfruit::suite::PresetBrowser*>(child) != nullptr;
+        if (!floatsAbove) {
+            if (!parent.getLocalBounds().contains(child->getBounds()))
+                problems.add(describe(*child) + " clipped outside parent");
+            for (auto* other : placed) {
+                if (other->getBounds().intersects(child->getBounds()))
+                    problems.add(describe(*child) + " overlaps " + describe(*other));
+            }
+            placed.add(child);
+        }
+        if (auto* viewport = dynamic_cast<juce::Viewport*>(child)) {
+            if (auto* viewed = viewport->getViewedComponent())
+                checkLayout(*viewed, problems);
+            continue;
+        }
+        const bool ownsItsParts = dynamic_cast<juce::Button*>(child) != nullptr
+            || dynamic_cast<juce::Slider*>(child) != nullptr
+            || dynamic_cast<juce::ComboBox*>(child) != nullptr
+            || dynamic_cast<juce::Label*>(child) != nullptr
+            || dynamic_cast<juce::ListBox*>(child) != nullptr
+            || dynamic_cast<juce::TextEditor*>(child) != nullptr;
+        if (!ownsItsParts)
+            checkLayout(*child, problems);
+    }
+}
+
+void collectMenuIds(const juce::PopupMenu& menu, std::vector<int>& ids) {
+    juce::PopupMenu::MenuItemIterator it(menu);
+    while (it.next()) {
+        const auto& item = it.getItem();
+        if (item.itemID != 0 && !item.isSeparator)
+            ids.push_back(item.itemID);
+        if (item.subMenu != nullptr)
+            collectMenuIds(*item.subMenu, ids);
+    }
+}
+
+void checkControlTitles(const juce::Component& root, juce::StringArray& missing) {
+    if (dynamic_cast<const juce::Slider*>(&root) != nullptr
+        || dynamic_cast<const juce::ComboBox*>(&root) != nullptr
+        || dynamic_cast<const juce::Button*>(&root) != nullptr) {
+        if (root.getTitle().isEmpty())
+            missing.add(typeid(root).name() + juce::String(": ") + root.getName());
+    }
+    if (dynamic_cast<const juce::Slider*>(&root) != nullptr)
+        return;
+    for (auto* child : root.getChildren())
+        checkControlTitles(*child, missing);
+}
+
+void writeTestWav(const juce::File& file, double durationSeconds) {
+    std::unique_ptr<juce::FileOutputStream> out(file.createOutputStream());
+    REQUIRE(out != nullptr);
+    constexpr uint32_t sampleRate = 44100;
+    const uint32_t numSamples = static_cast<uint32_t>(sampleRate * durationSeconds);
+    const uint32_t dataBytes = numSamples * 2;
+    out->write("RIFF", 4);
+    out->writeInt(static_cast<int>(36 + dataBytes));
+    out->write("WAVEfmt ", 8);
+    out->writeInt(16);
+    out->writeShort(1);
+    out->writeShort(1);
+    out->writeInt(static_cast<int>(sampleRate));
+    out->writeInt(static_cast<int>(sampleRate * 2));
+    out->writeShort(2);
+    out->writeShort(16);
+    out->write("data", 4);
+    out->writeInt(static_cast<int>(dataBytes));
+    for (uint32_t i = 0; i < numSamples; ++i)
+        out->writeShort(0);
+    out->flush();
+}
+
+} // namespace
+
+TEST_CASE("Editor controls stay apart and buttons stay large enough", "[editor][layout]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto [width, height, songMode] = GENERATE(table<int, int, bool>({
+        { 1280, 800, false }, { 1100, 700, true }, { 1920, 1200, true }
+    }));
+    OpenFruitAudioProcessor processor;
+    processor.apvts().getParameter(openfruit::params::kSongMode)->setValueNotifyingHost(songMode ? 1.0f : 0.0f);
+    auto editor = openEditor(processor);
+    editor->setSize(width, height);
+    editor->refresh();
+
+    juce::StringArray problems;
+    checkLayout(*editor, problems);
+    CHECK(problems.joinIntoString("\n").toStdString() == "");
+
+    if (songMode) {
+        auto* minusBtn = findButton(*editor, "-");
+        auto* plusBtn = findButton(*editor, "+");
+        REQUIRE(minusBtn != nullptr);
+        REQUIRE(plusBtn != nullptr);
+        CHECK(minusBtn->getWidth() >= 24);
+        CHECK(minusBtn->getHeight() >= 24);
+        CHECK(plusBtn->getWidth() >= 24);
+        CHECK(plusBtn->getHeight() >= 24);
+    }
+}
+
+TEST_CASE("Previous and next step through the kit list and wrap", "[editor][presets]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-step-kits");
+    directory.deleteRecursively();
+    OpenFruitAudioProcessor processor;
+    processor.presets().setDirectory(directory);
+    auto editor = openEditor(processor);
+    const auto kits = processor.presets().list();
+    REQUIRE(kits.size() >= 2);
+    REQUIRE(kits[1].name == processor.presetName());
+
+    click(*findButton(*editor, ">"));
+    CHECK(processor.presetName() == kits[2].name);
+    click(*findButton(*editor, "<"));
+    click(*findButton(*editor, "<"));
+    click(*findButton(*editor, "<"));
+    CHECK(processor.presetName() == kits.back().name);
+    directory.deleteRecursively();
+}
+
+TEST_CASE("A click selects a kit and a double-click loads it", "[editor][presets]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-click-kits");
+    directory.deleteRecursively();
+    OpenFruitAudioProcessor processor;
+    processor.presets().setDirectory(directory);
+    auto editor = openEditor(processor);
+
+    click(*findButton(*editor, "Presets"));
+    auto* list = findVisible<juce::ListBox>(*editor);
+    REQUIRE(list != nullptr);
+    auto* firstRow = list->getComponentAt(list->getRowPosition(0, true).getCentre());
+    REQUIRE(firstRow != nullptr);
+
+    click(*firstRow);
+    CHECK(list->getSelectedRow() == 0);
+    CHECK(processor.presetName() == "Citrus");
+    click(*firstRow, 2);
+    CHECK(processor.presetName() == processor.presets().list().front().name);
+    directory.deleteRecursively();
+}
+
+TEST_CASE("Replacing or deleting a saved kit takes a second click", "[editor][presets]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-confirm-kits");
+    directory.deleteRecursively();
+    OpenFruitAudioProcessor processor;
+    processor.presets().setDirectory(directory);
+    auto editor = openEditor(processor);
+    click(*findButton(*editor, "Presets"));
+
+    auto* list = findVisible<juce::ListBox>(*editor);
+    auto* browser = findVisible<openfruit::suite::PresetBrowser>(*editor);
+    REQUIRE(browser != nullptr);
+    auto* name = dynamic_cast<juce::TextEditor*>(browser->getChildComponent(1));
+    REQUIRE(name != nullptr);
+    name->setText("Room Kit");
+
+    click(*findButton(*editor, "Save"));
+    const auto file = directory.getChildFile("Room Kit.preset");
+    REQUIRE(file.existsAsFile());
+    click(*findButton(*editor, "Save"));
+    REQUIRE(findButton(*editor, "Replace?") != nullptr);
+    list->selectRow(0);
+    CHECK(findButton(*editor, "Replace?") == nullptr);
+
+    click(*findButton(*editor, "Save"));
+    REQUIRE(findButton(*editor, "Replace?") != nullptr);
+    click(*findButton(*editor, "Replace?"));
+    CHECK(findButton(*editor, "Save") != nullptr);
+
+    const int lastRow = list->getListBoxModel()->getNumRows() - 1;
+    click(*list->getComponentAt(list->getRowPosition(lastRow, true).getCentre()));
+    click(*findButton(*editor, "Delete"));
+    REQUIRE(findButton(*editor, "Delete?") != nullptr);
+    list->selectRow(0);
+    CHECK(findButton(*editor, "Delete?") == nullptr);
+
+    click(*list->getComponentAt(list->getRowPosition(lastRow, true).getCentre()));
+    click(*findButton(*editor, "Delete"));
+    CHECK(file.existsAsFile());
+    click(*findButton(*editor, "Delete?"));
+    CHECK_FALSE(file.existsAsFile());
+    directory.deleteRecursively();
+}
+
+TEST_CASE("The wheel scrolls the grid unless Alt or Cmd is held", "[editor][wheel]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto* tracks = processor.apvts().getParameter(openfruit::params::kTrackCount);
+    tracks->setValueNotifyingHost(tracks->convertTo0to1(3.0f));
+    auto editor = openEditor(processor);
+    editor->setSize(1280, 700);
+    editor->refresh();
+    auto* viewport = findVisible<juce::Viewport>(*editor);
+    auto* pad = findVisible<StepPad>(*editor);
+    REQUIRE(viewport != nullptr);
+    REQUIRE(pad != nullptr);
+    const auto before = processor.engine().step(0, openfruit::engine::Page::A, 0);
+    REQUIRE(before.active);
+
+    pad->mouseWheelMove(mouseAt(*pad, {}), { 0.0f, -0.5f, false, false, false });
+    CHECK(viewport->getViewPositionY() > 0);
+    CHECK(processor.engine().step(0, openfruit::engine::Page::A, 0) == before);
+
+    pad->mouseWheelMove(mouseAt(*pad, juce::ModifierKeys::altModifier), { 0.0f, 0.5f, false, false, false });
+    CHECK(processor.engine().step(0, openfruit::engine::Page::A, 0).semitoneOffset == 1);
+}
+
+TEST_CASE("The editor reopens at its saved size", "[editor][session]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    openEditor(processor)->setSize(1400, 900);
+    juce::MemoryBlock session;
+    processor.getStateInformation(session);
+
+    OpenFruitAudioProcessor restored;
+    restored.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+    auto editor = openEditor(restored);
+    CHECK(editor->getWidth() == 1400);
+    CHECK(editor->getHeight() == 900);
+}
+
+TEST_CASE("Envelope sliders give short times more travel", "[editor][layout]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+
+    auto* attackKnob = findSliderWithTooltip(*inspector, "Attack");
+    REQUIRE(attackKnob != nullptr);
+
+    juce::Slider linearAttack;
+    juce::AudioProcessorValueTreeState::SliderAttachment attachment(
+        processor.apvts(), openfruit::params::trackId(openfruit::params::TrackParam::Attack, 0), linearAttack);
+    CHECK(attackKnob->valueToProportionOfLength(0.2) > 0.3);
+    CHECK(linearAttack.valueToProportionOfLength(0.2) < 0.05);
+}
+
+TEST_CASE("Dragging across a row paints pads as one undo step", "[editor][paint]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* pad = findVisible<StepPad>(*editor, "Track 7 step 1");
+    REQUIRE(pad != nullptr);
+    const auto down = mouseAt(*pad, juce::ModifierKeys::leftButtonModifier);
+    const auto across = down.withNewPosition(juce::Point<float>(static_cast<float>(pad->getWidth()) * 3.8f, down.position.y));
+
+    pad->mouseDown(down);
+    pad->mouseDrag(across);
+    pad->mouseUp(across);
+    const auto& engine = processor.engine();
+    CHECK(engine.step(6, openfruit::engine::Page::A, 0).active);
+    CHECK(engine.step(6, openfruit::engine::Page::A, 3).active);
+    CHECK_FALSE(engine.step(6, openfruit::engine::Page::A, 4).active);
+
+    processor.undo().undo();
+    CHECK_FALSE(engine.step(6, openfruit::engine::Page::A, 0).active);
+    CHECK_FALSE(engine.step(6, openfruit::engine::Page::A, 3).active);
+}
+
+TEST_CASE("Each pad describes and draws its own step settings", "[editor][pads]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    StepPad pad(0, 4);
+    pad.setSize(48, 60);
+    openfruit::engine::StepData full;
+    full.active = true;
+    pad.setStepData(full);
+    const auto fullImage = pad.createComponentSnapshot(pad.getLocalBounds());
+
+    openfruit::engine::StepData never = full;
+    never.probability = 0.0f;
+    never.ratchets = 3;
+    never.reverse = true;
+    pad.setStepData(never);
+    const auto neverImage = pad.createComponentSnapshot(pad.getLocalBounds());
+
+    CHECK(pad.getTooltip().startsWith("Step 5: velocity 85%, 0% chance, 3 ratchets, reversed."));
+    CHECK(neverImage.getPixelAt(10, 30) != fullImage.getPixelAt(10, 30));
+}
+
+TEST_CASE("Muted and solo-silenced rows dim their pads", "[editor][mute]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto& state = processor.apvts();
+    const auto padAlpha = [&](int track) {
+        editor->refresh();
+        return findVisible<StepPad>(*editor, "Track " + juce::String(track) + " step 1")->getAlpha();
+    };
+    REQUIRE(padAlpha(1) == 1.0f);
+
+    state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Mute, 0))->setValueNotifyingHost(1.0f);
+    CHECK(padAlpha(1) < 0.5f);
+    state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Mute, 0))->setValueNotifyingHost(0.0f);
+    state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Solo, 1))->setValueNotifyingHost(1.0f);
+    CHECK(padAlpha(1) < 0.5f);
+    CHECK(padAlpha(2) == 1.0f);
+}
+
+TEST_CASE("Follow shows the playing page and the playhead dims elsewhere", "[editor][song]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto& state = processor.apvts();
+    state.getParameter(openfruit::params::kSongMode)->setValueNotifyingHost(1.0f);
+    auto* firstPage = state.getParameter(openfruit::params::sectionId(openfruit::params::SectionParam::Page, 0));
+    firstPage->setValueNotifyingHost(firstPage->convertTo0to1(2.0f));
+    auto& engine = processor.engine();
+    engine.prepare(48000.0, 480);
+    engine.setPlaying(true);
+    std::vector<float> left(480), right(480);
+    engine.process(left.data(), right.data(), 480, { 120.0, 0.5, true });
+
+    auto editor = openEditor(processor);
+    auto* transport = findVisible<TransportStrip>(*editor);
+    REQUIRE(transport != nullptr);
+    CHECK(transport->shownPage() == openfruit::engine::Page::A);
+    CHECK_FALSE(transport->playheadLive());
+
+    processor.sessionState().setProperty(openfruit::session::kFollowSong, true, nullptr);
+    editor->refresh();
+    CHECK(transport->shownPage() == openfruit::engine::Page::C);
+    CHECK(transport->playheadLive());
+}
+
+TEST_CASE("Sample browser sorts unanalysed files last and filters by search", "[editor][browser]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-sort");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    const auto kickWav = dir.getChildFile("kick_short.wav");
+    const auto snareWav = dir.getChildFile("snare_unanalysed.wav");
+    writeTestWav(kickWav, 0.1);
+    writeTestWav(snareWav, 0.3);
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    const auto stamp = openfruit::engine::fileStamp(kickWav.getFullPathName().toStdString());
+    REQUIRE(stamp.has_value());
+    openfruit::engine::ToneAnalysis cachedTone;
+    cachedTone.durationSeconds = 0.1;
+    cachedTone.hasClearTone = true;
+    cachedTone.midiNote = 36;
+    cachedTone.noteName = "C2";
+    processor.toneCache().put(kickWav.getFullPathName().toStdString(), *stamp, cachedTone);
+
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0, dir);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    REQUIRE(browser->getNumRows() == 2);
+
+    auto* table = findVisible<juce::TableListBox>(*browser);
+    REQUIRE(table != nullptr);
+    table->selectRow(0);
+    REQUIRE(processor.engine().auditionSample(0) != nullptr);
+    CHECK(processor.engine().auditionSample(0)->name == "kick_short");
+
+    auto* search = findVisible<juce::TextEditor>(*browser);
+    REQUIRE(search != nullptr);
+    search->setText("snare", false);
+    if (search->onTextChange)
+        search->onTextChange();
+    CHECK(browser->getNumRows() == 1);
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Sample browser closes on Esc without replacing the track sample", "[editor][browser]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-esc");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    writeTestWav(dir.getChildFile("kick_short.wav"), 0.1);
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0, dir);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+
+    const auto originalSample = processor.engine().sample(0);
+    CHECK(browser->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(findVisible<SampleBrowserModal>(*editor) == nullptr);
+    CHECK(processor.engine().sample(0) == originalSample);
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Sample browser remembers its folder and loads on Enter", "[editor][browser]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-enter");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    const auto kickWav = dir.getChildFile("kick_short.wav");
+    writeTestWav(kickWav, 0.1);
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    if (const auto stamp = openfruit::engine::fileStamp(kickWav.getFullPathName().toStdString())) {
+        openfruit::engine::ToneAnalysis cachedTone;
+        cachedTone.durationSeconds = 0.1;
+        processor.toneCache().put(kickWav.getFullPathName().toStdString(), *stamp, cachedTone);
+    }
+
+    openEditor(processor)->openSampleBrowser(0, dir);
+
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    REQUIRE(browser->getNumRows() == 1);
+
+    auto* table = findVisible<juce::TableListBox>(*browser);
+    REQUIRE(table != nullptr);
+    table->selectRow(0);
+    CHECK(browser->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
+    CHECK(findVisible<SampleBrowserModal>(*editor) == nullptr);
+    const auto loaded = processor.engine().sample(0);
+    REQUIRE(loaded != nullptr);
+    CHECK(loaded->name == "kick_short");
+    CHECK(processor.isPresetEdited());
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Follow and page changes keep sample browser open", "[editor][browser][fix10]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-stay");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0, dir);
+    REQUIRE(findVisible<SampleBrowserModal>(*editor) != nullptr);
+
+    click(*findButton(*editor, "Pattern B"));
+    editor->refresh();
+    CHECK(findVisible<SampleBrowserModal>(*editor) != nullptr);
+
+    processor.apvts().getParameter(openfruit::params::kSongMode)->setValueNotifyingHost(1.0f);
+    processor.sessionState().setProperty(openfruit::session::kFollowSong, true, nullptr);
+    editor->refresh();
+    CHECK(findVisible<SampleBrowserModal>(*editor) != nullptr);
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Track lanes accept dropped audio files", "[editor][dnd]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-dnd-test");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    const auto wav = dir.getChildFile("dropped_hat.wav");
+    writeTestWav(wav, 0.15);
+
+    OpenFruitAudioProcessor processor;
+    REQUIRE_FALSE(processor.isPresetEdited());
+    auto editor = openEditor(processor);
+    auto* row = findVisible<TrackRow>(*editor);
+    REQUIRE(row != nullptr);
+
+    CHECK_FALSE(row->isInterestedInFileDrag(juce::StringArray { dir.getChildFile("notes.txt").getFullPathName() }));
+    CHECK(row->isInterestedInFileDrag(juce::StringArray { wav.getFullPathName() }));
+    row->filesDropped(juce::StringArray { wav.getFullPathName() }, 10, 10);
+
+    const auto loaded = processor.engine().sample(row->trackIndex());
+    REQUIRE(loaded != nullptr);
+    CHECK(loaded->name == "dropped_hat");
+    CHECK(processor.isPresetEdited());
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Every slider, combo box, and button sets a screen-reader title", "[editor][a11y]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+
+    juce::StringArray missing;
+    checkControlTitles(*editor, missing);
+
+    click(*findButton(*editor, "STEP"));
+    checkControlTitles(*editor, missing);
+    click(*findButton(*editor, "TRACK"));
+
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-a11y-test");
+    dir.createDirectory();
+    const auto previousFolder = processor.sampleFolder();
+    editor->openSampleBrowser(0, dir);
+    checkControlTitles(*editor, missing);
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+
+    CHECK(missing.joinIntoString("\n").toStdString() == "");
+}
+
+TEST_CASE("Right-click selects a step and opens the Step tab", "[editor][inspector]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+    REQUIRE(inspector->activeTab() == InspectorPanel::Tab::Track);
+
+    auto* pad = findVisible<StepPad>(*editor, "Track 3 step 5");
+    REQUIRE(pad != nullptr);
+    click(*pad, 1, juce::ModifierKeys::rightButtonModifier);
+
+    CHECK(inspector->activeTab() == InspectorPanel::Tab::Step);
+    CHECK(inspector->selectedTrack() == 2);
+    CHECK(inspector->selectedStep() == 4);
+}
+
+TEST_CASE("Step inspector edits undo", "[editor][inspector][undo]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* pad = findVisible<StepPad>(*editor, "Track 2 step 3");
+    REQUIRE(pad != nullptr);
+    click(*pad, 1, juce::ModifierKeys::rightButtonModifier);
+
+    const auto before = processor.engine().step(1, openfruit::engine::Page::A, 2);
+    REQUIRE_FALSE(before.reverse);
+    auto* undoBtn = findButton(*editor, "Undo");
+    auto* redoBtn = findButton(*editor, "Redo");
+    REQUIRE(undoBtn != nullptr);
+    REQUIRE(redoBtn != nullptr);
+    CHECK_FALSE(undoBtn->isEnabled());
+    CHECK_FALSE(redoBtn->isEnabled());
+
+    auto* revBtn = findButton(*editor, "Reverse");
+    REQUIRE(revBtn != nullptr);
+    click(*revBtn);
+    CHECK(processor.engine().step(1, openfruit::engine::Page::A, 2).reverse);
+    CHECK(undoBtn->isEnabled());
+    CHECK_FALSE(redoBtn->isEnabled());
+
+    click(*undoBtn);
+    CHECK_FALSE(processor.engine().step(1, openfruit::engine::Page::A, 2).reverse);
+    CHECK_FALSE(undoBtn->isEnabled());
+    CHECK(redoBtn->isEnabled());
+
+    click(*redoBtn);
+    CHECK(processor.engine().step(1, openfruit::engine::Page::A, 2).reverse);
+    CHECK(undoBtn->isEnabled());
+    CHECK_FALSE(redoBtn->isEnabled());
+}
+
+TEST_CASE("Parameter menu has three top-level items", "[editor][menus]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+
+    juce::PopupMenu menu;
+    std::vector<float> paramValues;
+    addThreeItemParamMenu(menu, processor, openfruit::params::kSwing, paramValues, false);
+    CHECK(menu.getNumItems() == 3);
+}
+
+TEST_CASE("Pattern and parameter menu ids never collide", "[editor][menus]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+
+    juce::PopupMenu menu;
+    menu.addItem(1, "Copy pattern");
+    menu.addItem(2, "Paste pattern");
+    menu.addItem(3, "Clear pattern");
+    menu.addItem(4, "Shift left");
+    menu.addItem(5, "Shift right");
+    menu.addSeparator();
+    std::vector<float> values;
+    addThreeItemParamMenu(menu, processor, openfruit::params::kPage, values, false);
+
+    CHECK(menu.getNumItems() == 8);
+    std::vector<int> ids;
+    collectMenuIds(menu, ids);
+    const std::set<int> uniqueIds(ids.begin(), ids.end());
+    CHECK(ids.size() == uniqueIds.size());
+}
+
+TEST_CASE("Space toggles playback", "[editor][keyboard]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    REQUIRE_FALSE(processor.engine().isPlaying());
+
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
+    CHECK(processor.engine().isPlaying());
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
+    CHECK_FALSE(processor.engine().isPlaying());
+}
+
+TEST_CASE("Up and Down keys move selected track", "[editor][keyboard]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+    CHECK(inspector->selectedTrack() == 0);
+
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    CHECK(inspector->selectedTrack() == 1);
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::upKey)));
+    CHECK(inspector->selectedTrack() == 0);
+}
+
+TEST_CASE("Esc closes open overlays", "[editor][keyboard][overlays]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+
+    click(*findButton(*editor, "Presets"));
+    REQUIRE(findVisible<openfruit::suite::PresetBrowser>(*editor) != nullptr);
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(findVisible<openfruit::suite::PresetBrowser>(*editor) == nullptr);
+
+    click(*findButton(*editor, "Library"));
+    REQUIRE(findVisible<::suite::PatchBrowserComponent>(*editor) != nullptr);
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(findVisible<::suite::PatchBrowserComponent>(*editor) == nullptr);
+
+    click(*findButton(*editor, "Setup"));
+    REQUIRE(findVisible<::suite::ExtendedSettingsDialog>(*editor) != nullptr);
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(findVisible<::suite::ExtendedSettingsDialog>(*editor) == nullptr);
+}
+
+TEST_CASE("Sixteen tracks in song mode fit at minimum editor size", "[editor][layout]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    processor.apvts().getParameter(openfruit::params::kSongMode)->setValueNotifyingHost(1.0f);
+    auto* tracks = processor.apvts().getParameter(openfruit::params::kTrackCount);
+    tracks->setValueNotifyingHost(tracks->convertTo0to1(3.0f));
+
+    auto editor = openEditor(processor);
+    editor->setSize(1100, 700);
+    editor->refresh();
+
+    juce::StringArray problems;
+    checkLayout(*editor, problems);
+    CHECK(problems.joinIntoString("\n").toStdString() == "");
+
+    auto* viewport = findVisible<juce::Viewport>(*editor);
+    REQUIRE(viewport != nullptr);
+    CHECK(viewport->getVerticalScrollBar().isVisible());
+}

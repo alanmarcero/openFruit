@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.0.0
+
+- Rewrites the engine, sample analysis, processor and editor from scratch with the same features. Parameter IDs, sessions, presets and factory kits stay compatible with v1, so existing projects and `.preset` files open unchanged.
+- New single-window layout: a utility bar, a transport strip with a bar/beat LCD and the groove, track-count and gain controls, an optional song strip, a channel rack with inline mute, solo, level and pan per track, and a docked inspector with Track and Step tabs.
+- Step settings (velocity, probability, pitch, timing, ratchets, choke group, reverse, sample start and end with draggable handles) are edited in the Step tab; right-click a pad to select it.
+- Embedded Jost and JetBrains Mono fonts. Keyboard: Space plays or pauses, Up/Down select a track, Ctrl/Cmd+Z undoes.
+- Multi-out now has 16 aux buses, and a track routed to its aux bus leaves the main mix.
+- Muted and solo-silenced tracks no longer trigger or choke, and playing voices keep moving while silent.
+- MIDI note-off with Release 0 fades over 3 ms instead of clicking.
+- The master chain applies the output gain before the limiter, so the output never exceeds 0 dBFS, and the clipper stays transparent below -1 dBFS.
+- The audio thread no longer locks, allocates or frees memory when samples or patterns change.
+- The tone cache moves to the app data folder and merges with other instances; the sample-browser folder moves from the session to the app settings.
+- Library saves can no longer overwrite factory kit names, Revert returns to the last saved kit, Mutate is one undo step and leaves page, theme, routing and mute/solo alone, and every kit load from the Library is undoable.
+- The host program list and favourites are cached instead of re-read from disk on every query, and autosave reuses each sample's encoded FLAC.
+
 ## v1.11.0
 
 - Upgrades with program exposure, multi-out buses, shared MIDI/suite library, and CLAP plugin format.

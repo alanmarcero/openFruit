@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(OpenFruit VERSION 1.11.0 LANGUAGES C CXX)
+project(OpenFruit VERSION 2.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,29 +29,56 @@ else()
 endif()
 FetchContent_MakeAvailable(juce)
 
-add_library(openfruit_core STATIC
-    Source/Core/SonicAnalyzer.cpp
-    Source/Core/ToneCache.cpp
-    Source/Core/WavReader.cpp
-    Source/Core/AnalysisQueue.cpp
-    Source/Core/SampleVoice.cpp
-    Source/Core/FruitEngine.cpp)
-target_include_directories(openfruit_core PUBLIC Source/Core)
-set_target_properties(openfruit_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_compile_definitions(openfruit_core PUBLIC
+# Engine DSP: transport, sequencer, voices, mixing. Plain C++, no JUCE.
+file(GLOB OF_DSP_SOURCES CONFIGURE_DEPENDS Source/Engine/Dsp/*.cpp)
+add_library(openfruit_dsp STATIC ${OF_DSP_SOURCES})
+target_include_directories(openfruit_dsp PUBLIC Source Source/Engine)
+set_target_properties(openfruit_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Engine media: decoding, pitch analysis, tone cache, factory kits.
+file(GLOB OF_MEDIA_SOURCES CONFIGURE_DEPENDS Source/Engine/Media/*.cpp)
+add_library(openfruit_media STATIC ${OF_MEDIA_SOURCES})
+set_target_properties(openfruit_media PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_definitions(openfruit_media PUBLIC
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_USE_FLAC=1
     JUCE_USE_OGGVORBIS=1
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0)
-target_link_libraries(openfruit_core PUBLIC
+target_link_libraries(openfruit_media PUBLIC
+    openfruit_dsp
     juce::juce_audio_formats
     juce::juce_audio_basics
     juce::juce_core)
 
 juce_add_binary_data(FruitAssets SOURCES
-    assets/citrus-clock.svg)
+    assets/citrus-clock.svg
+    assets/fonts/Jost-Medium.ttf
+    assets/fonts/Jost-SemiBold.ttf
+    assets/fonts/Jost-Bold.ttf
+    assets/fonts/JetBrainsMono-Medium.ttf)
 set_target_properties(FruitAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+file(GLOB OF_PROCESSOR_SOURCES CONFIGURE_DEPENDS Source/Processor/*.cpp)
+file(GLOB OF_EDITOR_SOURCES CONFIGURE_DEPENDS Source/Editor/*.cpp)
+set(OF_SUITE_SOURCES
+    Source/suite/UndoHistory.cpp
+    Source/suite/AbCompare.cpp
+    Source/suite/PresetLibrary.cpp
+    Source/suite/PresetBrowser.cpp)
+
+set(OF_APP_LIBRARIES
+    openfruit_media
+    FruitAssets
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    juce::juce_gui_basics
+    juce::juce_gui_extra)
+
+set(OF_APP_DEFINITIONS
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0)
 
 if(OF_BUILD_PLUGIN)
     juce_add_plugin(OpenFruit
@@ -68,46 +95,16 @@ if(OF_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
         IS_MIDI_EFFECT FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
         COPY_PLUGIN_AFTER_BUILD FALSE
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png")
 
-    target_sources(OpenFruit PRIVATE
-        Source/Plugin/CyberLookAndFeel.cpp
-        Source/Plugin/Parameters.cpp
-        Source/Plugin/DefaultKit.cpp
-        Source/Plugin/Controls.cpp
-        Source/Plugin/SampleBrowserModal.cpp
-        Source/Plugin/Panels.cpp
-        Source/Plugin/PatternState.cpp
-        Source/Plugin/SampleState.cpp
-        Source/Plugin/MidiEventProcessor.cpp
-        Source/Plugin/PluginProcessor.cpp
-        Source/Plugin/PluginEditor.cpp
-        Source/suite/UndoHistory.cpp
-        Source/suite/AbCompare.cpp
-        Source/suite/PresetLibrary.cpp
-        Source/suite/SuiteBar.cpp
-        Source/suite/PresetBrowser.cpp)
-
-    target_include_directories(OpenFruit PRIVATE
-        Source
-        Source/Core
-        Source/Plugin)
-
-    target_compile_definitions(OpenFruit PUBLIC
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0)
-
+    target_sources(OpenFruit PRIVATE ${OF_PROCESSOR_SOURCES} ${OF_EDITOR_SOURCES} ${OF_SUITE_SOURCES})
+    target_include_directories(OpenFruit PRIVATE Source)
+    target_compile_definitions(OpenFruit PUBLIC ${OF_APP_DEFINITIONS})
     target_link_libraries(OpenFruit
         PRIVATE
-            openfruit_core
-            FruitAssets
-            juce::juce_audio_processors
-            juce::juce_audio_utils
-            juce::juce_gui_basics
-            juce::juce_gui_extra
+            ${OF_APP_LIBRARIES}
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
@@ -117,44 +114,24 @@ if(OF_BUILD_PLUGIN)
     openam_attach_low_latency_standalone(OpenFruit "${CMAKE_CURRENT_SOURCE_DIR}/Source/suite/LowLatencyStandaloneApp.cpp")
     openam_add_clap_target(OpenFruit "com.alanmarcero.openfruit" "instrument" "drum" "sampler")
     openam_sign_macos_bundles(OpenFruit)
+endif()
 
-    if(OF_BUILD_TOOLS)
-        add_executable(render_ui_snapshot
-            tools/render_ui_snapshot.cpp
-            Source/Plugin/CyberLookAndFeel.cpp
-            Source/Plugin/Parameters.cpp
-            Source/Plugin/DefaultKit.cpp
-            Source/Plugin/Controls.cpp
-            Source/Plugin/SampleBrowserModal.cpp
-            Source/Plugin/Panels.cpp
-            Source/Plugin/PatternState.cpp
-            Source/Plugin/SampleState.cpp
-            Source/Plugin/MidiEventProcessor.cpp
-            Source/Plugin/PluginProcessor.cpp
-            Source/Plugin/PluginEditor.cpp
-            Source/suite/UndoHistory.cpp
-            Source/suite/AbCompare.cpp
-            Source/suite/PresetLibrary.cpp
-            Source/suite/SuiteBar.cpp
-            Source/suite/PresetBrowser.cpp)
+# A plain executable with the processor and editor compiled in, for tests and tools.
+function(of_add_app_executable TARGET_NAME)
+    add_executable(${TARGET_NAME} ${ARGN} ${OF_PROCESSOR_SOURCES} ${OF_SUITE_SOURCES})
+    target_include_directories(${TARGET_NAME} PRIVATE Source Tests)
+    target_compile_definitions(${TARGET_NAME} PRIVATE ${OF_APP_DEFINITIONS}
+        JucePlugin_Name="openFruit"
+        JucePlugin_VersionString="${PROJECT_VERSION}"
+        JucePlugin_IsSynth=1
+        JucePlugin_WantsMidiInput=1
+        JucePlugin_ProducesMidiOutput=0
+        JucePlugin_IsMidiEffect=0)
+    target_link_libraries(${TARGET_NAME} PRIVATE ${OF_APP_LIBRARIES})
+endfunction()
 
-        target_include_directories(render_ui_snapshot PRIVATE
-            Source
-            Source/Core
-            Source/Plugin)
-
-        target_compile_definitions(render_ui_snapshot PRIVATE
-            $<TARGET_PROPERTY:OpenFruit,COMPILE_DEFINITIONS>)
-
-        target_link_libraries(render_ui_snapshot
-            PRIVATE
-                openfruit_core
-                FruitAssets
-                juce::juce_audio_processors
-                juce::juce_audio_utils
-                juce::juce_gui_basics
-                juce::juce_gui_extra)
-    endif()
+if(OF_BUILD_TOOLS)
+    of_add_app_executable(render_ui_snapshot tools/render_ui_snapshot.cpp ${OF_EDITOR_SOURCES})
 endif()
 
 if(OF_BUILD_TESTS)
@@ -168,39 +145,29 @@ if(OF_BUILD_TESTS)
             GIT_SHALLOW TRUE)
     endif()
     FetchContent_MakeAvailable(Catch2)
-
-    add_executable(openfruit_tests
-        Tests/SonicAnalyzerTests.cpp
-        Tests/ToneCacheTests.cpp
-        Tests/SampleVoiceTests.cpp
-        Tests/FruitEngineTests.cpp
-        Tests/PluginParameterTests.cpp
-        Tests/PluginStateTests.cpp
-        Tests/PluginMidiTests.cpp
-        Tests/SessionTests.cpp
-        Tests/EditorTests.cpp
-        Source/Plugin/CyberLookAndFeel.cpp
-        Source/Plugin/Controls.cpp
-        Source/Plugin/SampleBrowserModal.cpp
-        Source/Plugin/Panels.cpp
-        Source/Plugin/PluginEditor.cpp
-        Source/suite/SuiteBar.cpp
-        Source/suite/PresetBrowser.cpp
-        Source/Plugin/PatternState.cpp
-        Source/Plugin/SampleState.cpp
-        Source/Plugin/MidiEventProcessor.cpp
-        Source/Plugin/Parameters.cpp
-        Source/Plugin/DefaultKit.cpp
-        Source/Plugin/PluginProcessor.cpp
-        Source/suite/UndoHistory.cpp
-        Source/suite/AbCompare.cpp
-        Source/suite/PresetLibrary.cpp)
-
-    target_include_directories(openfruit_tests PRIVATE Tests Source Source/Plugin Source/Core)
-    target_compile_definitions(openfruit_tests PRIVATE JucePlugin_VersionString="${PROJECT_VERSION}")
-    target_link_libraries(openfruit_tests PRIVATE openfruit_core FruitAssets juce::juce_audio_processors juce::juce_audio_utils juce::juce_gui_extra Catch2::Catch2WithMain)
-
     enable_testing()
     include(Catch)
-    catch_discover_tests(openfruit_tests)
+
+    file(GLOB OF_DSP_TESTS CONFIGURE_DEPENDS Tests/Dsp/*.cpp)
+    add_executable(openfruit_dsp_tests ${OF_DSP_TESTS})
+    target_include_directories(openfruit_dsp_tests PRIVATE Tests Source/Engine/Dsp)
+    target_link_libraries(openfruit_dsp_tests PRIVATE openfruit_dsp Catch2::Catch2WithMain)
+    catch_discover_tests(openfruit_dsp_tests)
+
+    file(GLOB OF_MEDIA_TESTS CONFIGURE_DEPENDS Tests/Media/*.cpp)
+    add_executable(openfruit_media_tests ${OF_MEDIA_TESTS})
+    target_include_directories(openfruit_media_tests PRIVATE Tests Source/Engine/Media)
+    target_link_libraries(openfruit_media_tests PRIVATE openfruit_media Catch2::Catch2WithMain)
+    catch_discover_tests(openfruit_media_tests)
+
+    # The processor tests run without the real editor (Tests/Support/NoEditor.cpp).
+    file(GLOB OF_PROCESSOR_TESTS CONFIGURE_DEPENDS Tests/Processor/*.cpp)
+    of_add_app_executable(openfruit_processor_tests ${OF_PROCESSOR_TESTS} Tests/Support/NoEditor.cpp)
+    target_link_libraries(openfruit_processor_tests PRIVATE Catch2::Catch2WithMain)
+    catch_discover_tests(openfruit_processor_tests)
+
+    file(GLOB OF_EDITOR_TESTS CONFIGURE_DEPENDS Tests/Editor/*.cpp)
+    of_add_app_executable(openfruit_editor_tests ${OF_EDITOR_TESTS} ${OF_EDITOR_SOURCES})
+    target_link_libraries(openfruit_editor_tests PRIVATE Catch2::Catch2WithMain)
+    catch_discover_tests(openfruit_editor_tests)
 endif()
