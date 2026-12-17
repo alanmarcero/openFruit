@@ -1,0 +1,86 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include "FactoryKits.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <string_view>
+
+using namespace openfruit::engine;
+
+namespace {
+
+float peakMagnitude(const SampleData& sample) {
+    float peak = 0.0f;
+    for (const float value : sample.channels.front()) {
+        peak = std::max(peak, std::abs(value));
+    }
+    return peak;
+}
+
+} // namespace
+
+TEST_CASE("citrusKit provides 16 factory samples with expected metadata and peak levels", "[FactoryKits]") {
+    constexpr std::array<std::string_view, kMaxTracks> kExpectedNames {
+        "Navel kick", "Rind snare", "Palm clap", "Pip hat",
+        "Peel hat", "Bamboo rim", "Clay tom", "Glass tom",
+        "Seed shaker", "Pulp sub", "Brass bell", "Citrus stab",
+        "Pith pluck", "Steel seed", "Ribbon zap", "Orchard ride"
+    };
+    constexpr std::array<float, kMaxTracks> kExpectedPeaks {
+        0.91f, 0.75f, 0.71f, 0.54f,
+        0.62f, 0.66f, 0.74f, 0.70f,
+        0.52f, 0.84f, 0.60f, 0.64f,
+        0.65f, 0.57f, 0.59f, 0.62f
+    };
+
+    const auto& kit = citrusKit();
+    REQUIRE(&citrusKit() == &kit);
+
+    for (size_t track = 0; track < kMaxTracks; ++track) {
+        INFO("Track " << track);
+        const auto& sample = kit[track];
+        REQUIRE(sample != nullptr);
+        REQUIRE(sample->isLoaded);
+        REQUIRE(sample->isFactory());
+        REQUIRE(sample->name == kExpectedNames[track]);
+        REQUIRE(sample->sourceLabel == std::string("[Factory] ") + std::string(kExpectedNames[track]));
+        REQUIRE(sample->sampleRate == 44100.0);
+        REQUIRE(sample->numChannels() == 1);
+        REQUIRE(sample->numFrames() > 1000);
+
+        const float peak = peakMagnitude(*sample);
+        REQUIRE(peak >= 0.5f);
+        REQUIRE(peak < 1.0f);
+        REQUIRE_THAT(peak, Catch::Matchers::WithinAbs(kExpectedPeaks[track], 1e-4f));
+    }
+}
+
+TEST_CASE("legacyKit provides 16 factory samples with expected names and finite audio", "[FactoryKits]") {
+    constexpr std::array<std::string_view, kMaxTracks> kExpectedNames {
+        "808 kick", "Snare", "Clap", "Closed hat",
+        "Open hat", "Rimshot", "Low tom", "High tom",
+        "Shaker", "Sub bass F1", "Cowbell", "Stab A3",
+        "Perc E4", "Metal hit", "Zap", "Crash"
+    };
+
+    const auto& kit = legacyKit();
+    REQUIRE(&legacyKit() == &kit);
+
+    for (size_t track = 0; track < kMaxTracks; ++track) {
+        INFO("Track " << track);
+        const auto& sample = kit[track];
+        REQUIRE(sample != nullptr);
+        REQUIRE(sample->isLoaded);
+        REQUIRE(sample->isFactory());
+        REQUIRE(sample->name == kExpectedNames[track]);
+        REQUIRE(sample->sourceLabel == std::string("[Factory] ") + std::string(kExpectedNames[track]));
+        REQUIRE(sample->sampleRate == 44100.0);
+        REQUIRE(sample->numChannels() == 1);
+        REQUIRE(sample->numFrames() > 1000);
+        REQUIRE(peakMagnitude(*sample) > 0.1f);
+        REQUIRE(std::ranges::all_of(sample->channels.front(), [](float s) { return std::isfinite(s); }));
+    }
+}

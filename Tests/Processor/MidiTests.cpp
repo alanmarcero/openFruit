@@ -1,0 +1,277 @@
+#include "Processor/MidiInput.h"
+#include "Processor/PluginProcessor.h"
+
+#include "Engine/Sample.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+using namespace openfruit;
+
+TEST_CASE("OpenFruit releases MIDI voices at their event sample offset", "[processor][midi]") {
+    engine::Engine engine;
+    engine.prepare(8000.0, 256);
+
+    auto sample = engine::makeSample("test", "test.wav", 8000.0, { std::vector<float>(2048, 1.0f) });
+    engine.setSample(0, sample);
+    engine::TrackSettings settings;
+    settings.releaseSeconds = 0.02f;
+    engine.setTrackSettings(0, settings);
+
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 20);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 80);
+
+    std::vector<float> left(256, 0.0f);
+    std::vector<float> right(256, 0.0f);
+    plugin::processMidiBlock(engine, midi, left.data(), right.data(), 256, 120.0, 0.0, false, 8000.0);
+
+    REQUIRE(left[19] == 0.0f);
+    REQUIRE(left[20] > 0.5f);
+    REQUIRE(left[79] > 0.5f);
+    REQUIRE(left[239] < 0.01f);
+}
+
+TEST_CASE("Assigned CC controls a track at its sample offset and survives kit recall", "[processor][midi]") {
+    juce::ScopedJuceInitialiser_GUI juce;
+    OpenFruitAudioProcessor source;
+    const auto id = params::trackId(params::TrackParam::Mute, 0);
+    source.midiCc().assignCc(id, 0);
+    source.loadPresetBlock(source.captureInnerState(), "Test kit");
+    REQUIRE(source.midiCc().assignment(id) == 0);
+
+    juce::MemoryBlock state;
+    source.getStateInformation(state);
+
+    OpenFruitAudioProcessor processor;
+    processor.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    processor.prepareToPlay(8000.0, 128);
+    REQUIRE(processor.midiCc().assignment(id) == 0);
+
+    auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(256, 1.0f) });
+    processor.engine().setSample(0, sample);
+
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer events;
+    events.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 16);
+    events.addEvent(juce::MidiMessage::controllerEvent(7, 0, 127), 64);
+    processor.processBlock(audio, events);
+
+    CHECK(audio.getMagnitude(0, 16, 48) > 0.05f);
+    CHECK(audio.getMagnitude(0, 64, 64) == 0.0f);
+    CHECK(processor.apvts().getRawParameterValue(id)->load() == 0.0f);
+    CHECK(processor.midiCc().valueFor(id) == 1.0f);
+
+    auto* mute = processor.apvts().getParameter(id);
+    mute->beginChangeGesture();
+    mute->setValueNotifyingHost(0.0f);
+    mute->endChangeGesture();
+    CHECK(processor.midiCc().valueFor(id) == 0.0f);
+    CHECK(processor.midiCc().assignment(id) == 0);
+
+    struct StateChanges final : juce::AudioProcessorListener {
+        explicit StateChanges(juce::AudioProcessor& owner) : processor(owner) { processor.addListener(this); }
+        ~StateChanges() override { processor.removeListener(this); }
+        void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
+            if (details.nonParameterStateChanged)
+                ++count;
+        }
+        juce::AudioProcessor& processor;
+        int count = 0;
+    } stateChanges(processor);
+
+    CHECK(processor.midiCc().applyMenuItem(id, 10000));
+    CHECK(processor.midiCc().assignment(id) == -1);
+    CHECK(stateChanges.count == 1);
+    CHECK(processor.midiCc().applyMenuItem(id, 10000));
+    CHECK_FALSE(processor.midiCc().applyMenuItem(id, 0));
+    CHECK(stateChanges.count == 1);
+
+    const auto legacy = source.captureInnerState();
+    processor.midiCc().assignCc(id, 0);
+    processor.setStateInformation(legacy.getData(), static_cast<int>(legacy.getSize()));
+    CHECK(processor.midiCc().assignment(id) == -1);
+    CHECK(stateChanges.count == 1);
+}
+
+TEST_CASE("Processor exposes factory programs and switches current program", "[processor][programs]") {
+    OpenFruitAudioProcessor processor;
+    REQUIRE(processor.getNumPrograms() >= 5);
+    CHECK(processor.getProgramName(0) == "Citrus");
+    CHECK(processor.getProgramName(1) == "Blank");
+
+    processor.setCurrentProgram(1);
+    CHECK(processor.getCurrentProgram() == 1);
+    CHECK(processor.presetName() == "Blank");
+
+    processor.setCurrentProgram(0);
+    CHECK(processor.getCurrentProgram() == 0);
+    CHECK(processor.presetName() == "Citrus");
+}
+
+TEST_CASE("CC 121 clears runtime MIDI CC overrides", "[processor][midi]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 128);
+
+    const auto muteId = params::trackId(params::TrackParam::Mute, 0);
+    processor.midiCc().assignCc(muteId, 11);
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 0);
+    processor.processBlock(audio, midi);
+    REQUIRE(processor.midiCc().overrideFor(muteId).has_value());
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+    processor.processBlock(audio, midi);
+    CHECK_FALSE(processor.midiCc().overrideFor(muteId).has_value());
+}
+
+TEST_CASE("CC 120 hard-silences active voices immediately", "[processor][midi]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 128);
+    auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(2048, 0.8f) });
+    processor.engine().setSample(0, sample);
+    auto* releaseParam = processor.apvts().getParameter(params::trackId(params::TrackParam::Release, 0));
+    releaseParam->setValueNotifyingHost(releaseParam->convertTo0to1(0.05f));
+
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    processor.processBlock(audio, midi);
+    REQUIRE(audio.getMagnitude(0, 0, 128) > 0.1f);
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 0, 128) < 1.0e-5f);
+}
+
+TEST_CASE("CC 64 sustain holds notes across note-off until released", "[processor][midi]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 256);
+    auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(4096, 0.8f) });
+    processor.engine().setSample(0, sample);
+    auto* releaseParam = processor.apvts().getParameter(params::trackId(params::TrackParam::Release, 0));
+    releaseParam->setValueNotifyingHost(releaseParam->convertTo0to1(0.01f));
+
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 32);
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 128, 128) > 0.1f);
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+    processor.processBlock(audio, midi);
+    midi.clear();
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 128, 128) < 0.05f);
+}
+
+TEST_CASE("Pitch bend shifts ringing voice pitch within configured bend range", "[processor][midi]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 512);
+
+    std::vector<float> sine(4096);
+    for (size_t i = 0; i < sine.size(); ++i)
+        sine[i] = std::sin(2.0f * 3.14159265f * 400.0f * static_cast<float>(i) / 8000.0f);
+    processor.engine().setSample(0, engine::makeSample("sine", "sine.wav", 8000.0, { sine }));
+
+    auto ext = processor.extendedSettings();
+    ext.rt.pitchBendRangeOverride = 12;
+    processor.applyExtendedSettings(ext);
+
+    auto countZeroCrossings = [](const float* data, int start, int count) {
+        int crossings = 0;
+        for (int i = start + 1; i < start + count; ++i) {
+            if ((data[i - 1] <= 0.0f && data[i] > 0.0f) || (data[i - 1] >= 0.0f && data[i] < 0.0f))
+                ++crossings;
+        }
+        return crossings;
+    };
+
+    juce::AudioBuffer<float> audio(2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    midi.addEvent(juce::MidiMessage::pitchWheel(1, 16383), 256);
+    processor.processBlock(audio, midi);
+
+    const int firstHalf = countZeroCrossings(audio.getReadPointer(0), 16, 224);
+    const int secondHalf = countZeroCrossings(audio.getReadPointer(0), 272, 224);
+    CHECK(secondHalf > firstHalf + 15);
+}
+
+TEST_CASE("MIDI Program Change switches program unless ignored and ExtendedSettings round-trips", "[processor][midi][suite]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 128);
+
+    auto ext = processor.extendedSettings();
+    ext.rt.ignoreProgramChange = false;
+    ext.rt.pitchBendRangeOverride = 5;
+    ext.rt.masterTuneA4Hz = 432.0;
+    processor.applyExtendedSettings(ext);
+
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::programChange(1, 1), 0);
+    processor.processBlock(audio, midi);
+    processor.servicePendingMidiProgram();
+    CHECK(processor.getCurrentProgram() == 1);
+
+    ext.rt.ignoreProgramChange = true;
+    processor.applyExtendedSettings(ext);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::programChange(1, 0), 0);
+    processor.processBlock(audio, midi);
+    processor.servicePendingMidiProgram();
+    CHECK(processor.getCurrentProgram() == 1);
+
+    juce::MemoryBlock state;
+    processor.getStateInformation(state);
+    OpenFruitAudioProcessor restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    CHECK(restored.extendedSettings().rt.ignoreProgramChange == true);
+    CHECK(restored.extendedSettings().rt.pitchBendRangeOverride == 5);
+    CHECK(restored.extendedSettings().rt.masterTuneA4Hz == 432.0);
+}
+
+TEST_CASE("Processor exposes 16 aux stereo buses and routes enabled track 16 exclusively to its aux bus", "[processor][multiout]") {
+    OpenFruitAudioProcessor processor;
+    REQUIRE(processor.getBusCount(false) == 17);
+    CHECK(processor.getBus(false, 1)->getName() == "Track 1");
+    CHECK(processor.getBus(false, 16)->getName() == "Track 16");
+    CHECK_FALSE(processor.getBus(false, 1)->isEnabled());
+    CHECK_FALSE(processor.getBus(false, 16)->isEnabled());
+
+    auto layout = processor.getBusesLayout();
+    layout.outputBuses.getReference(16) = juce::AudioChannelSet::stereo();
+    REQUIRE(processor.checkBusesLayoutSupported(layout));
+    REQUIRE(processor.setBusesLayout(layout));
+
+    auto* trackCountParam = processor.apvts().getParameter(params::kTrackCount);
+    REQUIRE(trackCountParam != nullptr);
+    trackCountParam->setValueNotifyingHost(trackCountParam->convertTo0to1(3.0f));
+
+    processor.prepareToPlay(8000.0, 256);
+    auto sample = engine::makeSample("aux", "aux.wav", 8000.0, { std::vector<float>(512, 0.7f) });
+    processor.engine().setSample(15, sample);
+
+    const int totalChannels = processor.getTotalNumOutputChannels();
+    REQUIRE(totalChannels == 4);
+    juce::AudioBuffer<float> buffer(totalChannels, 256);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(16, 60, static_cast<juce::uint8>(127)), 0);
+    processor.processBlock(buffer, midi);
+
+    CHECK(buffer.getMagnitude(0, 0, 256) < 1.0e-5f);
+    CHECK(buffer.getMagnitude(1, 0, 256) < 1.0e-5f);
+    CHECK(buffer.getMagnitude(2, 0, 256) > 0.1f);
+    CHECK(buffer.getMagnitude(3, 0, 256) > 0.1f);
+}

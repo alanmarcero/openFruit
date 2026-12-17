@@ -1,0 +1,94 @@
+#pragma once
+
+#include "Envelope.h"
+#include "Filters.h"
+#include "Sample.h"
+#include "Saturation.h"
+
+#include <array>
+#include <cstdint>
+
+namespace openfruit::engine::dsp {
+
+struct VoiceSettings {
+    float sampleStart = 0.0f;
+    float sampleEnd = 1.0f;
+    bool reverse = false;
+    float attackSeconds = 0.0f;
+    float decaySeconds = 0.0f;
+    float sustainLevel = 1.0f;
+    float releaseSeconds = 0.0f;
+    float lowPassHz = 20000.0f;
+    float highPassHz = 20.0f;
+    float drive = 0.0f;
+    float fineTuneCents = 0.0f;
+    double subSampleOffset = 0.0;
+    int chokeGroup = 0;
+    int midiNote = -1;
+};
+
+// Polyphonic sample playback voice. Holds a non-owning raw pointer to SampleData so the audio
+// thread never increments or decrements shared_ptr refcounts (avoiding audio-thread frees).
+class Voice {
+public:
+    void start(const SampleData* sample,
+               float velocity,
+               int semitoneOffset,
+               int trackBaseTune,
+               double hostSampleRate,
+               float volumeGain = 1.0f,
+               float pan = 0.0f,
+               const VoiceSettings& settings = {}) noexcept;
+
+    void stop() noexcept;
+    void noteOff() noexcept;
+    void choke() noexcept;
+    void setPitchBendMultiplier(double ratio) noexcept;
+    void updateFilterSettings(float lowPassHz, float highPassHz) noexcept;
+
+    [[nodiscard]] bool isPlaying() const noexcept { return isPlaying_; }
+    [[nodiscard]] bool hasActiveTail() const noexcept { return tailPos_ < tailLength_; }
+    [[nodiscard]] int chokeGroup() const noexcept { return chokeGroup_; }
+    [[nodiscard]] int midiNote() const noexcept { return midiNote_; }
+    [[nodiscard]] int activeMipDecimation() const noexcept { return mipDecimation_; }
+    [[nodiscard]] const SampleData* samplePtr() const noexcept { return sample_; }
+
+    // Renders up to numFrames into stereo leftOut/rightOut, adding to existing contents.
+    void renderNextBlock(float* leftOut, float* rightOut, int numFrames) noexcept;
+
+private:
+    static constexpr int kMaxShadowTailFrames = 768;
+
+    void stopPrimaryVoice() noexcept;
+
+    const SampleData* sample_ = nullptr;
+    double readPosition_ = 0.0;
+    double speedRatio_ = 1.0;
+    double pitchBendRatio_ = 1.0;
+    double hostSampleRate_ = 44100.0;
+
+    AdsrEnvelope envelope_;
+    SvfFilter filter_;
+    Drive drive_;
+
+    std::array<float, kMaxShadowTailFrames> tailLeft_ {};
+    std::array<float, kMaxShadowTailFrames> tailRight_ {};
+    int tailPos_ = 0;
+    int tailLength_ = 0;
+    int chokeFadeFrames_ = 0;
+
+    int64_t sampleStart_ = 0;
+    int64_t sampleEnd_ = 0;
+    int trimStartFadeSamples_ = 0;
+    int trimEndFadeSamples_ = 0;
+    int direction_ = 1;
+    float gainLeft_ = 1.0f;
+    float gainRight_ = 1.0f;
+    int chokeGroup_ = 0;
+    int midiNote_ = -1;
+    int activeMipIndex_ = -1;
+    int mipDecimation_ = 1;
+    bool isPlaying_ = false;
+};
+
+} // namespace openfruit::engine::dsp

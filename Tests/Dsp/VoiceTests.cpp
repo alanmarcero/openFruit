@@ -1,0 +1,495 @@
+#include "Resampler.h"
+#include "Sample.h"
+#include "Voice.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <numeric>
+#include <vector>
+
+using namespace openfruit::engine;
+using namespace openfruit::engine::dsp;
+
+namespace {
+
+constexpr double kTwoPi = 6.28318530717958647692;
+
+std::shared_ptr<SampleData> makeConstantSample(double sampleRate, int64_t frames, float value) {
+    auto sample = std::make_shared<SampleData>();
+    sample->sampleRate = sampleRate;
+    sample->channels = { std::vector<float>(static_cast<size_t>(frames), value) };
+    sample->isLoaded = true;
+    return sample;
+}
+
+std::shared_ptr<SampleData> makeSineSample(double sampleRate, int64_t frames, double freqHz, float amplitude = 1.0f) {
+    auto sample = std::make_shared<SampleData>();
+    sample->sampleRate = sampleRate;
+    sample->channels = { std::vector<float>(static_cast<size_t>(frames), 0.0f) };
+    std::vector<int64_t> indices(static_cast<size_t>(frames));
+    std::iota(indices.begin(), indices.end(), 0);
+    std::ranges::transform(indices, sample->channels[0].begin(), [sampleRate, freqHz, amplitude](int64_t idx) {
+        return static_cast<float>(amplitude * std::sin(kTwoPi * freqHz * static_cast<double>(idx) / sampleRate));
+    });
+    buildMipPyramid(*sample);
+    sample->isLoaded = true;
+    return sample;
+}
+
+double measureSineBinMagnitude(const float* data, int startFrame, int frameCount, double targetHz, double sampleRate) {
+    double sumRe = 0.0;
+    double sumIm = 0.0;
+    for (int idx = 0; idx < frameCount; ++idx) {
+        const double window = 0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(idx) / static_cast<double>(frameCount - 1)));
+        const double phase = kTwoPi * targetHz * static_cast<double>(idx) / sampleRate;
+        const double sampleValue = static_cast<double>(data[startFrame + idx]) * window;
+        sumRe += sampleValue * std::cos(phase);
+        sumIm -= sampleValue * std::sin(phase);
+    }
+    return (4.0 / static_cast<double>(frameCount)) * std::hypot(sumRe, sumIm);
+}
+
+} // namespace
+
+TEST_CASE("Voice playback, center pan, and end-of-sample stop", "[Voice]") {
+    const auto sample = makeConstantSample(44100.0, 1000, 0.5f);
+    Voice voice;
+    REQUIRE_FALSE(voice.isPlaying());
+
+    voice.start(sample.get(), 1.0f, 0, 0, 44100.0, 1.0f, 0.0f);
+    REQUIRE(voice.isPlaying());
+
+    std::vector<float> left(500, 0.0f);
+    std::vector<float> right(500, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 500);
+
+    REQUIRE(voice.isPlaying());
+    REQUIRE(left[0] > 0.0f);
+    REQUIRE(right[0] > 0.0f);
+    REQUIRE_THAT(left[0], Catch::Matchers::WithinAbs(right[0], 0.01f));
+
+    voice.renderNextBlock(left.data(), right.data(), 500);
+    voice.renderNextBlock(left.data(), right.data(), 10);
+    REQUIRE_FALSE(voice.isPlaying());
+
+    // Starting a new note on a previously pitch-bent Voice resets pitch bend multiplier to 1.0.
+    const auto sineSample = makeSineSample(44100.0, 4096, 440.0);
+    voice.start(sineSample.get(), 1.0f, 0, 0, 44100.0, 1.0f, -1.0f);
+    voice.setPitchBendMultiplier(2.0);
+    voice.start(sineSample.get(), 1.0f, 0, 0, 44100.0, 1.0f, -1.0f);
+    std::vector<float> unbentLeft(2048, 0.0f);
+    std::vector<float> unbentRight(2048, 0.0f);
+    voice.renderNextBlock(unbentLeft.data(), unbentRight.data(), 2048);
+    REQUIRE(measureSineBinMagnitude(unbentLeft.data(), 256, 1024, 440.0, 44100.0) > 0.85);
+    REQUIRE(measureSineBinMagnitude(unbentLeft.data(), 256, 1024, 880.0, 44100.0) < 0.01);
+}
+
+TEST_CASE("Voice plays a trimmed region in either direction", "[Voice][regions]") {
+    auto sample = std::make_shared<SampleData>();
+    sample->sampleRate = 44100.0;
+    sample->channels = { { 0.0f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f } };
+    sample->isLoaded = true;
+
+    VoiceSettings forwardSettings;
+    forwardSettings.sampleStart = 0.25f;
+    forwardSettings.sampleEnd = 0.75f;
+    Voice forward;
+    forward.start(sample.get(), 1.0f, 0, 0, 44100.0, 1.0f, 0.0f, forwardSettings);
+    std::vector<float> left(4, 0.0f);
+    std::vector<float> right(4, 0.0f);
+    forward.renderNextBlock(left.data(), right.data(), 4);
+
+    REQUIRE_THAT(left[0], Catch::Matchers::WithinAbs(0.2f * 0.7071068f, 0.001f));
+    REQUIRE_THAT(left[3], Catch::Matchers::WithinAbs(0.5f * 0.7071068f, 0.001f));
+    REQUIRE_FALSE(forward.isPlaying());
+
+    VoiceSettings reverseSettings = forwardSettings;
+    reverseSettings.reverse = true;
+    Voice reversed;
+    reversed.start(sample.get(), 1.0f, 0, 0, 44100.0, 1.0f, 0.0f, reverseSettings);
+    std::ranges::fill(left, 0.0f);
+    std::ranges::fill(right, 0.0f);
+    reversed.renderNextBlock(left.data(), right.data(), 4);
+
+    REQUIRE_THAT(left[0], Catch::Matchers::WithinAbs(0.5f * 0.7071068f, 0.001f));
+    REQUIRE_THAT(left[3], Catch::Matchers::WithinAbs(0.2f * 0.7071068f, 0.001f));
+    REQUIRE_FALSE(reversed.isPlaying());
+}
+
+TEST_CASE("Voice trim boundaries do not interpolate adjacent audio", "[Voice][regions]") {
+    auto quietSample = std::make_shared<SampleData>();
+    quietSample->sampleRate = 8000.0;
+    quietSample->channels = { { 0.0f, 0.0f, 0.0f, 0.0f, 0.4f, 0.4f, 0.4f, 0.4f, 0.0f, 0.0f } };
+    quietSample->isLoaded = true;
+
+    auto loudSample = std::make_shared<SampleData>();
+    loudSample->sampleRate = 8000.0;
+    loudSample->channels = { { 0.9f, 0.9f, 0.9f, 0.9f, 0.4f, 0.4f, 0.4f, 0.4f, 0.9f, 0.9f } };
+    loudSample->isLoaded = true;
+
+    VoiceSettings settings;
+    settings.sampleStart = 0.4f;
+    settings.sampleEnd = 0.8f;
+    Voice quietVoice;
+    Voice loudVoice;
+    quietVoice.start(quietSample.get(), 1.0f, 0, 0, 16000.0, 1.0f, 0.0f, settings);
+    loudVoice.start(loudSample.get(), 1.0f, 0, 0, 16000.0, 1.0f, 0.0f, settings);
+
+    std::vector<float> quietLeft(2, 0.0f);
+    std::vector<float> quietRight(2, 0.0f);
+    std::vector<float> loudLeft(2, 0.0f);
+    std::vector<float> loudRight(2, 0.0f);
+    quietVoice.renderNextBlock(quietLeft.data(), quietRight.data(), 2);
+    loudVoice.renderNextBlock(loudLeft.data(), loudRight.data(), 2);
+
+    REQUIRE_THAT(quietLeft[1], Catch::Matchers::WithinAbs(loudLeft[1], 1.0e-5f));
+}
+
+TEST_CASE("Voice applies amplitude ADSR and low-pass filter settings", "[Voice][envelope]") {
+    const auto sample = makeConstantSample(8000.0, 256, 1.0f);
+
+    VoiceSettings settings;
+    settings.attackSeconds = 0.004f;
+    settings.decaySeconds = 0.004f;
+    settings.sustainLevel = 0.5f;
+    settings.releaseSeconds = 0.01f;
+    settings.lowPassHz = 2000.0f;
+
+    Voice voice;
+    voice.start(sample.get(), 1.0f, 0, 0, 8000.0, 1.0f, 0.0f, settings);
+    std::vector<float> left(8, 0.0f);
+    std::vector<float> right(8, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 8);
+
+    REQUIRE(left[0] < left[7]);
+    REQUIRE(left[7] < 0.5f);
+
+    voice.noteOff();
+    std::vector<float> releaseLeft(16, 0.0f);
+    std::vector<float> releaseRight(16, 0.0f);
+    voice.renderNextBlock(releaseLeft.data(), releaseRight.data(), 16);
+
+    REQUIRE(releaseLeft[0] > releaseLeft[15]);
+    REQUIRE(releaseLeft[15] < left[7]);
+}
+
+TEST_CASE("Voice applies high-pass filter and ADAA drive saturation", "[Voice][filter][drive]") {
+    const auto sample = makeConstantSample(48000.0, 256, 0.5f);
+
+    VoiceSettings hpfSettings;
+    hpfSettings.highPassHz = 1200.0f;
+    Voice hpfVoice;
+    hpfVoice.start(sample.get(), 1.0f, 0, 0, 48000.0, 1.0f, 0.0f, hpfSettings);
+    std::vector<float> hpfLeft(128, 0.0f);
+    std::vector<float> hpfRight(128, 0.0f);
+    hpfVoice.renderNextBlock(hpfLeft.data(), hpfRight.data(), 128);
+    REQUIRE(std::abs(hpfLeft[127]) < std::abs(hpfLeft[0]) * 0.1f);
+
+    VoiceSettings cleanSettings;
+    Voice cleanVoice;
+    cleanVoice.start(sample.get(), 1.0f, 0, 0, 48000.0, 1.0f, 0.0f, cleanSettings);
+    std::vector<float> cleanLeft(16, 0.0f);
+    std::vector<float> cleanRight(16, 0.0f);
+    cleanVoice.renderNextBlock(cleanLeft.data(), cleanRight.data(), 16);
+
+    VoiceSettings driveSettings;
+    driveSettings.drive = 1.0f;
+    Voice driveVoice;
+    driveVoice.start(sample.get(), 1.0f, 0, 0, 48000.0, 1.0f, 0.0f, driveSettings);
+    std::vector<float> driveLeft(16, 0.0f);
+    std::vector<float> driveRight(16, 0.0f);
+    driveVoice.renderNextBlock(driveLeft.data(), driveRight.data(), 16);
+
+    REQUIRE(driveLeft[4] > cleanLeft[4]);
+}
+
+TEST_CASE("Voice fast forward and reverse sampling reject folded Nyquist harmonics", "[Voice][resampling]") {
+    const double rate = GENERATE(32000.0, 44100.0, 48000.0, 96000.0);
+    const bool reverse = GENERATE(false, true);
+
+    auto sample = std::make_shared<SampleData>();
+    sample->sampleRate = rate;
+    sample->channels = { std::vector<float>(8192, 0.0f) };
+    std::vector<int> indices(8192);
+    std::iota(indices.begin(), indices.end(), 0);
+    std::ranges::transform(indices, sample->channels[0].begin(), [](int idx) {
+        return (idx % 2 == 0) ? (0.35f + 0.6f) : (0.35f - 0.6f);
+    });
+    sample->isLoaded = true;
+
+    VoiceSettings settings;
+    settings.reverse = reverse;
+    settings.sampleStart = 0.25f;
+    settings.sampleEnd = 0.75f;
+
+    Voice voice;
+    voice.start(sample.get(), 1.0f, 24, 0, rate, 1.0f, -1.0f, settings);
+    std::array<float, 256> left {};
+    std::array<float, 256> right {};
+    voice.renderNextBlock(left.data(), right.data(), 256);
+
+    const auto worstIt = std::max_element(left.begin() + 16, left.begin() + 250, [](float a, float b) {
+        return std::abs(a - 0.35f) < std::abs(b - 0.35f);
+    });
+    REQUIRE_THAT(*worstIt, Catch::Matchers::WithinAbs(0.35, 0.001));
+}
+
+TEST_CASE("Voice Kaiser polyphase sinc suppresses downward imaging and upward aliasing", "[Voice][resampling]") {
+    constexpr double sampleRate = 48000.0;
+    const auto downSample = makeSineSample(sampleRate, 8192, 16000.0);
+
+    Voice downVoice;
+    downVoice.start(downSample.get(), 1.0f, -12, 0, sampleRate, 1.0f, -1.0f);
+    std::vector<float> downLeft(4096, 0.0f);
+    std::vector<float> downRight(4096, 0.0f);
+    downVoice.renderNextBlock(downLeft.data(), downRight.data(), 4096);
+
+    const double fundamentalMag = measureSineBinMagnitude(downLeft.data(), 256, 2048, 8000.0, sampleRate);
+    const double imageMag = measureSineBinMagnitude(downLeft.data(), 256, 2048, 16000.0, sampleRate);
+    REQUIRE(fundamentalMag > 0.85);
+    REQUIRE(imageMag < fundamentalMag * 0.002);
+
+    const auto upSample = makeSineSample(sampleRate, 8192, 15500.0);
+    Voice upVoice;
+    upVoice.start(upSample.get(), 1.0f, 12, 0, sampleRate, 1.0f, -1.0f);
+    std::vector<float> upLeft(2048, 0.0f);
+    std::vector<float> upRight(2048, 0.0f);
+    upVoice.renderNextBlock(upLeft.data(), upRight.data(), 2048);
+
+    const double foldedAliasMag = measureSineBinMagnitude(upLeft.data(), 256, 1024, 17000.0, sampleRate);
+    REQUIRE(foldedAliasMag < 0.002);
+}
+
+TEST_CASE("buildMipPyramid builds 3 octave levels and Voice selects matching mip octave", "[Voice][mip]") {
+    constexpr double sampleRate = 48000.0;
+    constexpr int numFrames = 16384;
+
+    auto sample = std::make_shared<SampleData>();
+    sample->sampleRate = sampleRate;
+    sample->channels = { std::vector<float>(numFrames, 0.0f) };
+    std::vector<int> indices(numFrames);
+    std::iota(indices.begin(), indices.end(), 0);
+    std::ranges::transform(indices, sample->channels[0].begin(), [sampleRate](int idx) {
+        const double time = static_cast<double>(idx) / sampleRate;
+        return static_cast<float>(0.5 * std::sin(kTwoPi * 300.0 * time) + 0.4 * std::sin(kTwoPi * 20000.0 * time));
+    });
+    buildMipPyramid(*sample);
+    sample->isLoaded = true;
+
+    REQUIRE(sample->mips.size() == 3);
+    CHECK(sample->mips[0].decimation == 2);
+    CHECK(sample->mips[1].decimation == 4);
+    CHECK(sample->mips[2].decimation == 8);
+
+    Voice v1x;
+    Voice v2x;
+    Voice v4x;
+    Voice v8x;
+    v1x.start(sample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f);
+    v2x.start(sample.get(), 1.0f, 12, 0, sampleRate, 1.0f, -1.0f);
+    v4x.start(sample.get(), 1.0f, 24, 0, sampleRate, 1.0f, -1.0f);
+    v8x.start(sample.get(), 1.0f, 42, 0, sampleRate, 1.0f, -1.0f);
+
+    CHECK(v1x.activeMipDecimation() == 1);
+    CHECK(v2x.activeMipDecimation() == 2);
+    CHECK(v4x.activeMipDecimation() == 4);
+    CHECK(v8x.activeMipDecimation() == 8);
+
+    std::vector<float> left(1024, 0.0f);
+    std::vector<float> right(1024, 0.0f);
+    v8x.renderNextBlock(left.data(), right.data(), 1024);
+
+    const double wantedHz = 300.0 * std::pow(2.0, 42.0 / 12.0);
+    const double aliasedHz = std::abs(20000.0 * std::pow(2.0, 42.0 / 12.0) - 240000.0);
+    const double wantedMag = measureSineBinMagnitude(left.data(), 64, 512, wantedHz, sampleRate);
+    const double aliasedMag = measureSineBinMagnitude(left.data(), 64, 512, aliasedHz, sampleRate);
+    CHECK(wantedMag > 0.40);
+    CHECK(aliasedMag < 0.002);
+}
+
+TEST_CASE("Voice ZDF TPT SVF updates live on playing tails", "[Voice][filter]") {
+    constexpr double sampleRate = 48000.0;
+    const auto sample = makeSineSample(sampleRate, 8192, 4000.0);
+
+    Voice liveVoice;
+    liveVoice.start(sample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f);
+
+    std::vector<float> openLeft(512, 0.0f);
+    std::vector<float> openRight(512, 0.0f);
+    liveVoice.renderNextBlock(openLeft.data(), openRight.data(), 512);
+    const double openMag = measureSineBinMagnitude(openLeft.data(), 64, 256, 4000.0, sampleRate);
+    REQUIRE(openMag > 0.90);
+
+    liveVoice.updateFilterSettings(350.0f, 20.0f);
+    std::vector<float> closedLeft(1024, 0.0f);
+    std::vector<float> closedRight(1024, 0.0f);
+    liveVoice.renderNextBlock(closedLeft.data(), closedRight.data(), 1024);
+    const double closedMag = measureSineBinMagnitude(closedLeft.data(), 512, 512, 4000.0, sampleRate);
+    REQUIRE(closedMag < openMag * 0.02);
+}
+
+TEST_CASE("Voice choke and stealing execute click-free raised-cosine crossfade", "[Voice][choke]") {
+    constexpr double sampleRate = 48000.0;
+    const auto dcSample = makeConstantSample(sampleRate, 4096, 0.8f);
+
+    Voice voice;
+    voice.start(dcSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f);
+    std::vector<float> preLeft(64, 0.0f);
+    std::vector<float> preRight(64, 0.0f);
+    voice.renderNextBlock(preLeft.data(), preRight.data(), 64);
+    REQUIRE_THAT(preLeft[63], Catch::Matchers::WithinAbs(0.8f, 0.001f));
+
+    voice.choke();
+    REQUIRE_FALSE(voice.isPlaying());
+    REQUIRE(voice.hasActiveTail());
+
+    std::vector<float> tailLeft(256, 0.0f);
+    std::vector<float> tailRight(256, 0.0f);
+    voice.renderNextBlock(tailLeft.data(), tailRight.data(), 256);
+
+    CHECK(tailLeft[0] > 0.75f);
+    std::vector<float> deltas(tailLeft.size());
+    std::adjacent_difference(tailLeft.begin(), tailLeft.end(), deltas.begin());
+    const float maxChokeStep = std::transform_reduce(
+        deltas.begin() + 1, deltas.end(), std::abs(tailLeft[0] - preLeft[63]),
+        [](float a, float b) { return std::max(a, b); },
+        [](float d) { return std::abs(d); });
+    CHECK(maxChokeStep < 0.03f);
+    CHECK_THAT(tailLeft[240], Catch::Matchers::WithinAbs(0.0f, 1e-5f));
+    CHECK_FALSE(voice.hasActiveTail());
+
+    const auto silentSample = makeConstantSample(sampleRate, 4096, 0.0f);
+    voice.start(dcSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f);
+    std::ranges::fill(preLeft, 0.0f);
+    voice.renderNextBlock(preLeft.data(), preRight.data(), 64);
+    voice.start(silentSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f);
+    std::ranges::fill(tailLeft, 0.0f);
+    voice.renderNextBlock(tailLeft.data(), tailRight.data(), 256);
+    CHECK(tailLeft[0] > 0.75f);
+    CHECK_THAT(tailLeft[240], Catch::Matchers::WithinAbs(0.0f, 1e-5f));
+}
+
+TEST_CASE("Voice note-off with Release 0 fades smoothly over 3 ms instead of hard cutting", "[Voice][fix6]") {
+    constexpr double sampleRate = 48000.0;
+    const auto dcSample = makeConstantSample(sampleRate, 4096, 0.8f);
+
+    Voice voice;
+    VoiceSettings settings;
+    settings.releaseSeconds = 0.0f;
+    voice.start(dcSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f, settings);
+
+    std::vector<float> preLeft(64, 0.0f);
+    std::vector<float> preRight(64, 0.0f);
+    voice.renderNextBlock(preLeft.data(), preRight.data(), 64);
+    REQUIRE_THAT(preLeft[63], Catch::Matchers::WithinAbs(0.8f, 0.001f));
+
+    voice.noteOff();
+    REQUIRE_FALSE(voice.isPlaying());
+    REQUIRE(voice.hasActiveTail());
+
+    std::vector<float> tailLeft(256, 0.0f);
+    std::vector<float> tailRight(256, 0.0f);
+    voice.renderNextBlock(tailLeft.data(), tailRight.data(), 256);
+
+    CHECK(tailLeft[0] > 0.75f);
+    std::vector<float> deltas(tailLeft.size());
+    std::adjacent_difference(tailLeft.begin(), tailLeft.end(), deltas.begin());
+    const float maxReleaseStep = std::transform_reduce(
+        deltas.begin() + 1, deltas.end(), std::abs(tailLeft[0] - preLeft[63]),
+        [](float a, float b) { return std::max(a, b); },
+        [](float d) { return std::abs(d); });
+    CHECK(maxReleaseStep < 0.03f);
+    CHECK_THAT(tailLeft[144], Catch::Matchers::WithinAbs(0.0f, 1e-5f));
+    CHECK_FALSE(voice.hasActiveTail());
+}
+
+TEST_CASE("Voice applies raised-cosine micro-fade at non-zero trim boundaries", "[Voice][regions]") {
+    constexpr double sampleRate = 48000.0;
+    const auto dcSample = makeConstantSample(sampleRate, 4096, 0.8f);
+
+    VoiceSettings trimmed;
+    trimmed.sampleStart = 0.25f;
+    trimmed.sampleEnd = 0.50f;
+    Voice voice;
+    voice.start(dcSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f, trimmed);
+
+    std::vector<float> left(1024, 0.0f);
+    std::vector<float> right(1024, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 1024);
+
+    CHECK(std::abs(left[0]) < 0.02f);
+    CHECK_THAT(left[96], Catch::Matchers::WithinAbs(0.8f, 0.005f));
+    CHECK(std::abs(left[1023]) < 0.02f);
+
+    std::vector<float> deltas(left.size());
+    std::adjacent_difference(left.begin(), left.end(), deltas.begin());
+    const float maxTrimDelta = std::transform_reduce(
+        deltas.begin() + 1, deltas.end(), std::abs(left[0]),
+        [](float a, float b) { return std::max(a, b); },
+        [](float d) { return std::abs(d); });
+    CHECK(maxTrimDelta < 0.09f);
+
+    Voice untrimmedVoice;
+    untrimmedVoice.start(dcSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f);
+    std::vector<float> untrimmedLeft(16, 0.0f);
+    std::vector<float> untrimmedRight(16, 0.0f);
+    untrimmedVoice.renderNextBlock(untrimmedLeft.data(), untrimmedRight.data(), 16);
+    CHECK_THAT(untrimmedLeft[0], Catch::Matchers::WithinAbs(0.8f, 0.01f));
+}
+
+TEST_CASE("Voice ADAA saturation suppresses folded harmonics and primes sample zero", "[Voice][drive]") {
+    constexpr double sampleRate = 48000.0;
+    const auto sineSample = makeSineSample(sampleRate, 8192, 9500.0, 0.85f);
+
+    VoiceSettings settings;
+    settings.drive = 1.0f;
+    Voice voice;
+    voice.start(sineSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f, settings);
+
+    std::vector<float> left(4096, 0.0f);
+    std::vector<float> right(4096, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 4096);
+
+    const double fundamentalMag = measureSineBinMagnitude(left.data(), 256, 2048, 9500.0, sampleRate);
+    const double folded500Hz = measureSineBinMagnitude(left.data(), 256, 2048, 500.0, sampleRate);
+    REQUIRE(fundamentalMag > 0.70);
+    REQUIRE(folded500Hz < 0.005);
+
+    // Non-zero sample at t=0 must match tanh(gain * x0) / tanh(gain) on the first sample when primed cleanly.
+    const auto stepSample = makeConstantSample(sampleRate, 256, 0.7f);
+    Voice primedVoice;
+    primedVoice.start(stepSample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f, settings);
+    std::vector<float> stepLeft(16, 0.0f);
+    std::vector<float> stepRight(16, 0.0f);
+    primedVoice.renderNextBlock(stepLeft.data(), stepRight.data(), 16);
+    REQUIRE(std::isfinite(stepLeft[0]));
+    REQUIRE(stepLeft[0] > 0.0f);
+    REQUIRE(stepLeft[0] <= 1.0f);
+}
+
+TEST_CASE("Voice ADSR uses exponential RC curves with convex attack and concave decay", "[Voice][envelope]") {
+    constexpr double sampleRate = 48000.0;
+    const auto sample = makeConstantSample(sampleRate, 4096, 1.0f);
+
+    VoiceSettings settings;
+    settings.attackSeconds = 0.01f;
+    settings.decaySeconds = 0.02f;
+    settings.sustainLevel = 0.0f;
+    Voice voice;
+    voice.start(sample.get(), 1.0f, 0, 0, sampleRate, 1.0f, -1.0f, settings);
+
+    std::vector<float> left(1600, 0.0f);
+    std::vector<float> right(1600, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 1600);
+
+    CHECK(left[240] > 0.58f);
+    CHECK(left[240] < 0.92f);
+    CHECK(left[960] < 0.30f);
+    CHECK(left[960] > 0.01f);
+}
