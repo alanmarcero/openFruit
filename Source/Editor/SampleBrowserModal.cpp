@@ -114,6 +114,17 @@ SampleBrowserModal::SampleBrowserModal(int targetTrackIdx, OpenFruitAudioProcess
     };
     addAndMakeVisible(sortBox_);
 
+    toneBox_.addItem("All tones", 1);
+    for (int pitchClass = 0; pitchClass < 12; ++pitchClass) {
+        const auto name = engine::midiNoteName(pitchClass + 12); // octave 0: "C0", "C#0", ...
+        toneBox_.addItem(juce::String(name.substr(0, name.size() - 1)), pitchClass + 2);
+    }
+    toneBox_.setSelectedId(1, juce::dontSendNotification);
+    toneBox_.setTitle("Tone filter");
+    toneBox_.setTooltip("Show only samples with this root tone, in any octave");
+    toneBox_.onChange = [this] { applyFilter(); };
+    addAndMakeVisible(toneBox_);
+
     table_.setRowHeight(32);
     table_.setModel(this);
     table_.getHeader().addColumn("File", 1, 240, 120, 900);
@@ -288,6 +299,11 @@ void SampleBrowserModal::refreshFileList() {
                             break;
                         }
                     }
+                    if (safeThis->toneBox_.getSelectedId() > 1) {
+                        // A tone filter hides unanalysed files, so a newly analysed match must be added.
+                        safeThis->applyFilter();
+                        return;
+                    }
                     for (auto& item : safeThis->files_) {
                         if (item.fullPath == path) {
                             item.tone = tone;
@@ -333,15 +349,15 @@ void SampleBrowserModal::applyFilter() {
     if (row >= 0 && row < static_cast<int>(files_.size()))
         selected = files_[static_cast<size_t>(row)].fullPath;
     const juce::String query = searchBox_.getText().trim();
+    const int pitchClass = toneBox_.getSelectedId() - 2; // -1: all tones
 
     files_.clear();
-    if (query.isEmpty())
-        files_ = allFiles_;
-    if (query.isNotEmpty()) {
-        for (const auto& item : allFiles_) {
-            if (juce::String(item.fileName).containsIgnoreCase(query))
-                files_.push_back(item);
-        }
+    for (const auto& item : allFiles_) {
+        if (query.isNotEmpty() && !juce::String(item.fileName).containsIgnoreCase(query))
+            continue;
+        if (pitchClass >= 0 && (!item.hasTone || (item.tone.midiNote % 12 + 12) % 12 != pitchClass))
+            continue;
+        files_.push_back(item);
     }
 
     table_.updateContent();
@@ -584,6 +600,8 @@ void SampleBrowserModal::resized() {
     area.removeFromTop(6);
     auto tools = area.removeFromTop(30);
     sortBox_.setBounds(tools.removeFromRight(216));
+    tools.removeFromRight(8);
+    toneBox_.setBounds(tools.removeFromRight(110));
     tools.removeFromRight(8);
     searchBox_.setBounds(tools.removeFromRight(196));
     tools.removeFromRight(8);

@@ -79,6 +79,7 @@ private:
     juce::TextButton browseFolderBtn_ { "Browse folder..." };
     juce::TextButton clearCacheBtn_ { "Clear cache" };
     juce::ComboBox sortBox_;
+    juce::ComboBox toneBox_; // 1 = all tones, 2..13 = root C..B in any octave
 
     juce::TableListBox table_;
 

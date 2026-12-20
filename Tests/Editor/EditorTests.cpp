@@ -2,6 +2,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "Editor/PluginEditor.h"
+#include "Engine/PitchAnalyzer.h"
 #include "Engine/ToneCache.h"
 #include "Processor/PluginProcessor.h"
 
@@ -491,6 +492,61 @@ TEST_CASE("Sample browser sorts unanalysed files last and filters by search", "[
     if (search->onTextChange)
         search->onTextChange();
     CHECK(browser->getNumRows() == 1);
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Sample browser filters by root tone in any octave", "[editor][browser]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-tone");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    const auto cacheTone = [&](const juce::String& fileName, int midiNote, bool clear) {
+        const auto wav = dir.getChildFile(fileName);
+        writeTestWav(wav, 0.1);
+        const auto stamp = openfruit::engine::fileStamp(wav.getFullPathName().toStdString());
+        REQUIRE(stamp.has_value());
+        openfruit::engine::ToneAnalysis tone;
+        tone.durationSeconds = 0.1;
+        tone.hasClearTone = clear;
+        tone.midiNote = midiNote;
+        tone.noteName = openfruit::engine::midiNoteName(midiNote);
+        processor.toneCache().put(wav.getFullPathName().toStdString(), *stamp, tone);
+    };
+    cacheTone("bass_e1.wav", 28, true);
+    cacheTone("lead_e4.wav", 64, false);
+    cacheTone("kick_c2.wav", 36, true);
+    writeTestWav(dir.getChildFile("snare_unanalysed.wav"), 0.1);
+
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0, dir);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    REQUIRE(browser->getNumRows() == 4);
+
+    auto* toneBox = findVisible<juce::ComboBox>(*browser, "Tone filter");
+    REQUIRE(toneBox != nullptr);
+    CHECK(toneBox->getItemText(5) == "E");
+    toneBox->setSelectedId(6, juce::sendNotificationSync);
+    CHECK(browser->getNumRows() == 2);
+
+    auto* search = findVisible<juce::TextEditor>(*browser);
+    REQUIRE(search != nullptr);
+    search->setText("lead", false);
+    if (search->onTextChange)
+        search->onTextChange();
+    CHECK(browser->getNumRows() == 1);
+
+    toneBox->setSelectedId(1, juce::sendNotificationSync);
+    CHECK(browser->getNumRows() == 1);
+    search->setText({}, false);
+    if (search->onTextChange)
+        search->onTextChange();
+    CHECK(browser->getNumRows() == 4);
 
     processor.setSampleFolder(previousFolder);
     dir.deleteRecursively();
