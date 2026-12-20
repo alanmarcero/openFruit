@@ -1,7 +1,9 @@
 #include "Parameters.h"
 
+#include "Engine/PitchAnalyzer.h"
 #include "Engine/Types.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -23,11 +25,12 @@ juce::AudioParameterFloatAttributes percentAttributes(float scale, bool showPlus
 } // namespace
 
 juce::String trackId(TrackParam param, int track) {
-    static constexpr std::array<const char*, 16> kPrefixes {
+    static constexpr std::array<const char*, 18> kPrefixes {
         "track_midi_ch_", "track_vol_",     "track_pan_",    "track_tune_",
         "track_timing_",  "track_nudge_",   "track_groove_", "track_mute_",
         "track_solo_",    "track_filter_",  "track_hpf_",    "track_drive_",
-        "track_attack_",  "track_decay_",   "track_sustain_","track_release_"
+        "track_attack_",  "track_decay_",   "track_sustain_","track_release_",
+        "track_key_",     "track_root_"
     };
     const auto index = static_cast<size_t>(param);
     jassert(index < kPrefixes.size());
@@ -45,7 +48,7 @@ juce::String sectionId(SectionParam param, int section) {
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
-    params.reserve(278);
+    params.reserve(310);
 
     const auto decibels = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int) -> juce::String {
@@ -130,10 +133,41 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
         return juce::String(bars) + unit;
     });
 
+    const auto rootNote = juce::AudioParameterIntAttributes()
+        .withStringFromValueFunction([](int note, int) -> juce::String {
+            if (note < 0)
+                return "Auto";
+            return engine::midiNoteName(note);
+        })
+        .withValueFromStringFunction([](const juce::String& text) {
+            const auto trimmed = text.trim();
+            if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("auto"))
+                return -1;
+            static constexpr std::array<int, 7> kLetterPc { 9, 11, 0, 2, 4, 5, 7 }; // A..G
+            const juce::juce_wchar first = juce::CharacterFunctions::toLowerCase(trimmed[0]);
+            if (first >= 'a' && first <= 'g') {
+                int pitchClass = kLetterPc[static_cast<size_t>(first - 'a')];
+                int pos = 1;
+                if (pos < trimmed.length() && trimmed[pos] == '#') {
+                    ++pitchClass;
+                    ++pos;
+                }
+                if (pos == 1 && pos < trimmed.length() && trimmed[pos] == 'b') {
+                    --pitchClass;
+                    ++pos;
+                }
+                const auto octaveText = trimmed.substring(pos);
+                if (octaveText.isNotEmpty() && octaveText.containsOnly("-0123456789"))
+                    return std::clamp((octaveText.getIntValue() + 1) * 12 + pitchClass, 0, 127);
+            }
+            return std::clamp(trimmed.retainCharacters("-0123456789").getIntValue(), -1, 127);
+        });
+
     const juce::StringArray pageChoices { "Page A", "Page B", "Page C", "Page D" };
     const juce::StringArray trackCountChoices { "4 Tracks", "8 Tracks", "12 Tracks", "16 Tracks" };
     const juce::StringArray themeChoices { "Cyberpunk Neon", "Fruity Classic", "Synthwave Outrun", "Acid Matrix" };
     const juce::StringArray timingChoices { "1/16", "1/32", "1/64" };
+    const juce::StringArray keyChoices { "Off", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID(kPage, 1), "Active Page", pageChoices, 0));
@@ -216,6 +250,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID(trackId(TrackParam::Release, i), 1), prefix + "Release",
             juce::NormalisableRange<float>(0.0f, 20.0f, 0.001f), 0.0f, seconds));
+    }
+
+    // Appended after the frozen v1 range (0..277) so host automation indices never shift.
+    for (int i = 0; i < engine::kMaxTracks; ++i) {
+        const juce::String prefix = "Track " + juce::String(i + 1) + " ";
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID(trackId(TrackParam::TargetKey, i), 1), prefix + "Key", keyChoices, 0));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID(trackId(TrackParam::RootNote, i), 1), prefix + "Root Note", -1, 127, -1, rootNote));
     }
 
     return { params.begin(), params.end() };

@@ -835,3 +835,29 @@ TEST_CASE("Sixteen tracks in song mode fit at minimum editor size", "[editor][la
     REQUIRE(viewport != nullptr);
     CHECK(viewport->getVerticalScrollBar().isVisible());
 }
+
+TEST_CASE("Track inspector Key and Root controls bind per track", "[editor][inspector][pitch]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+
+    auto* keyBox = findVisible<juce::ComboBox>(*editor, "Target key");
+    auto* rootBox = findVisible<juce::ComboBox>(*editor, "Root note");
+    REQUIRE(keyBox != nullptr);
+    REQUIRE(rootBox != nullptr);
+    CHECK(keyBox->getText() == "Off");
+    CHECK(rootBox->getText() == "Auto");
+
+    keyBox->setSelectedId(7, juce::sendNotificationSync); // F
+    rootBox->setSelectedId(62, juce::sendNotificationSync); // C4 (id = midiNote + 2)
+    CHECK(processor.apvts().getRawParameterValue(openfruit::params::trackId(openfruit::params::TrackParam::TargetKey, 0))->load() == 6.0f);
+    CHECK(processor.apvts().getRawParameterValue(openfruit::params::trackId(openfruit::params::TrackParam::RootNote, 0))->load() == 60.0f);
+
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    CHECK(keyBox->getText() == "Off");
+    CHECK(rootBox->getText() == "Auto");
+
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::upKey)));
+    CHECK(keyBox->getText() == "F");
+    CHECK(rootBox->getText() == "C4");
+}

@@ -33,6 +33,8 @@ struct AtomicTrackSettings {
     std::atomic<float> decaySeconds { 0.0f };
     std::atomic<float> sustain { 1.0f };
     std::atomic<float> releaseSeconds { 0.0f };
+    std::atomic<int> targetKey { -1 };
+    std::atomic<int> rootNote { -1 };
 
     TrackSettings load() const noexcept {
         TrackSettings out;
@@ -52,9 +54,32 @@ struct AtomicTrackSettings {
         out.decaySeconds = decaySeconds.load(std::memory_order_relaxed);
         out.sustain = sustain.load(std::memory_order_relaxed);
         out.releaseSeconds = releaseSeconds.load(std::memory_order_relaxed);
+        out.targetKey = targetKey.load(std::memory_order_relaxed);
+        out.rootNote = rootNote.load(std::memory_order_relaxed);
         return out;
     }
 };
+
+struct RootPitch {
+    bool hasRoot = false;
+    int midiNote = 60;
+    float detuneCancelCents = 0.0f;
+};
+
+// Uses the per-track root override when set, otherwise the detected tone only when clear,
+// so unclear percussion samples never shift by the C3 analysis fallback.
+RootPitch sampleRootPitch(const SampleData& sample, const TrackSettings& cfg) noexcept {
+    if (cfg.rootNote >= 0) {
+        return { true, std::clamp(cfg.rootNote, 0, 127), 0.0f };
+    }
+    if (!sample.tone.hasClearTone) {
+        return {};
+    }
+    const float detuneCancel = std::isfinite(sample.tone.fineDetuneCents)
+        ? -std::clamp(sample.tone.fineDetuneCents, -50.0f, 50.0f)
+        : 0.0f;
+    return { true, std::clamp(sample.tone.midiNote, 0, 127), detuneCancel };
+}
 
 struct ManualHit {
     int track = 0;
@@ -309,8 +334,17 @@ void Engine::process(float* left,
                 const int chIdx = std::clamp(trackCfg.midiChannel, 1, 16) - 1;
                 const double combinedPitch = impl_->channelPitchBendRatio[static_cast<size_t>(chIdx)]
                                            * impl_->masterTuningRatio;
+                int semitone = hit.semitone;
+                dsp::VoiceSettings voiceSettings;
+                if (trackCfg.targetKey >= 0 && trackCfg.targetKey < 12) {
+                    const auto root = sampleRootPitch(*samplePtr, trackCfg);
+                    if (root.hasRoot) {
+                        semitone += ((trackCfg.targetKey - (root.midiNote % 12) + 18) % 12) - 6;
+                        voiceSettings.fineTuneCents = root.detuneCancelCents;
+                    }
+                }
                 impl_->tracks[static_cast<size_t>(hit.track)].triggerVoice(
-                    samplePtr, hit.velocity, hit.semitone, impl_->sampleRate, trackCfg, {}, combinedPitch);
+                    samplePtr, hit.velocity, semitone, impl_->sampleRate, trackCfg, voiceSettings, combinedPitch);
             }
         }
     }
@@ -469,8 +503,16 @@ void Engine::process(float* left,
             voiceSettings.chokeGroup = hit.step.chokeGroup;
             voiceSettings.subSampleOffset = hit.subSampleOffset;
             voiceSettings.fineTuneCents = hit.fineTuneCents;
+            int semitone = hit.step.semitoneOffset;
+            if (cfg.targetKey >= 0 && cfg.targetKey < 12) {
+                const auto root = sampleRootPitch(*samplePtr, cfg);
+                if (root.hasRoot) {
+                    semitone += ((cfg.targetKey - (root.midiNote % 12) + 18) % 12) - 6;
+                    voiceSettings.fineTuneCents += root.detuneCancelCents;
+                }
+            }
             impl_->tracks[static_cast<size_t>(hit.trackIndex)].triggerVoice(
-                samplePtr, hit.step.velocity, hit.step.semitoneOffset, impl_->sampleRate,
+                samplePtr, hit.step.velocity, semitone, impl_->sampleRate,
                 cfg, voiceSettings, combinedPitch);
         }
 
@@ -502,7 +544,6 @@ void Engine::noteOn(int channel1to16, int midiNote, float velocity) noexcept {
     }
 
     const int activeTracks = impl_->trackCount.load(std::memory_order_relaxed);
-    const int semitoneOffset = std::clamp(midiNote - 60, kMinTune, kMaxTune);
     const double combinedPitch = impl_->channelPitchBendRatio[static_cast<size_t>(chIdx)] * impl_->masterTuningRatio;
 
     for (int trackIdx = 0; trackIdx < activeTracks; ++trackIdx) {
@@ -514,8 +555,11 @@ void Engine::noteOn(int channel1to16, int midiNote, float velocity) noexcept {
         if (samplePtr == nullptr) {
             continue;
         }
+        const auto root = sampleRootPitch(*samplePtr, cfg);
+        const int semitoneOffset = std::clamp(midiNote - root.midiNote, -48, 48);
         dsp::VoiceSettings voiceSettings;
         voiceSettings.midiNote = midiNote;
+        voiceSettings.fineTuneCents = root.detuneCancelCents;
         auto& track = impl_->tracks[static_cast<size_t>(trackIdx)];
         track.triggerVoice(samplePtr, velocity, semitoneOffset, impl_->sampleRate, cfg, voiceSettings, combinedPitch);
         track.setPitchBendMultiplier(combinedPitch);
@@ -742,6 +786,8 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
     dst.sustain.store(std::clamp(safeSustain, 0.0f, 1.0f), std::memory_order_relaxed);
     const float safeRelease = std::isfinite(settings.releaseSeconds) ? settings.releaseSeconds : 0.0f;
     dst.releaseSeconds.store(std::clamp(safeRelease, 0.0f, 20.0f), std::memory_order_relaxed);
+    dst.targetKey.store(std::clamp(settings.targetKey, -1, 11), std::memory_order_relaxed);
+    dst.rootNote.store(std::clamp(settings.rootNote, -1, 127), std::memory_order_relaxed);
 }
 
 TrackSettings Engine::trackSettings(int track) const noexcept {

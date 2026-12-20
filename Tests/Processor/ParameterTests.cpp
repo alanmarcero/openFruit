@@ -42,12 +42,12 @@ private:
 
 } // namespace
 
-TEST_CASE("OpenFruit registers 278 parameters in exact v1 order with version hint 1", "[processor][parameters]") {
+TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key and root", "[processor][parameters]") {
     ParameterTestProcessor processor;
     juce::AudioProcessorValueTreeState state(processor, nullptr, "Parameters", openfruit::params::createParameterLayout());
 
     const auto& params = processor.getParameters();
-    REQUIRE(params.size() == 278);
+    REQUIRE(params.size() == 310);
 
     const auto idAt = [&params](int index) {
         return dynamic_cast<juce::RangedAudioParameter*>(params[index])->getParameterID();
@@ -68,6 +68,10 @@ TEST_CASE("OpenFruit registers 278 parameters in exact v1 order with version hin
     CHECK(idAt(37) == "track_release_0");
     CHECK(idAt(262) == "track_midi_ch_15");
     CHECK(idAt(277) == "track_release_15");
+    CHECK(idAt(278) == "track_key_0");
+    CHECK(idAt(279) == "track_root_0");
+    CHECK(idAt(308) == "track_key_15");
+    CHECK(idAt(309) == "track_root_15");
 
     juce::StringArray badVersions;
     std::ranges::for_each(params, [&badVersions](juce::AudioProcessorParameter* param) {
@@ -269,4 +273,21 @@ TEST_CASE("Parameter text uses the suite display formats", "[processor][paramete
     CHECK(shown(openfruit::params::sectionId(SectionParam::Bars, 0), 1.0f) == "1 bar");
     CHECK(shown(openfruit::params::sectionId(SectionParam::Bars, 0), 4.0f) == "4 bars");
     CHECK(shown(openfruit::params::trackId(TrackParam::Tune, 0), 3.0f) == "+3 st");
+    CHECK(shown(openfruit::params::trackId(TrackParam::TargetKey, 0), 0.0f) == "Off");
+    CHECK(shown(openfruit::params::trackId(TrackParam::TargetKey, 0), 6.0f) == "F");
+    CHECK(shown(openfruit::params::trackId(TrackParam::RootNote, 0), -1.0f) == "Auto");
+    CHECK(shown(openfruit::params::trackId(TrackParam::RootNote, 0), 60.0f) == "C4");
+    CHECK(shown(openfruit::params::trackId(TrackParam::RootNote, 0), 0.0f) == "C-1");
+
+    const auto typedRoot = [&state](const juce::String& text) {
+        auto* parameter = state.getParameter(openfruit::params::trackId(TrackParam::RootNote, 0));
+        return juce::roundToInt(parameter->convertFrom0to1(parameter->getValueForText(text)));
+    };
+    CHECK(typedRoot("Auto") == -1);
+    CHECK(typedRoot("C4") == 60);
+    CHECK(typedRoot("D#2") == 39);
+    CHECK(typedRoot("Db2") == 37);
+    CHECK(typedRoot("C-1") == 0);
+    CHECK(typedRoot("G9") == 127);
+    CHECK(typedRoot("62") == 62);
 }

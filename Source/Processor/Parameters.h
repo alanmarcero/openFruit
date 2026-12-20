@@ -2,8 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
-// Parameter IDs, ranges and order are frozen: hosts address automation and saved sessions by
-// these IDs (all with version hint 1), in this order: globals, song sections, tracks.
+// Existing parameter IDs, ranges and order (0..277) are frozen: hosts address automation and
+// saved sessions by these IDs (all with version hint 1). New parameters are appended at the end.
 namespace openfruit::params {
 
 inline constexpr const char* kPage = "page";
@@ -33,7 +33,9 @@ enum class TrackParam {
     Attack,      // track_attack_<i>    0..10 s
     Decay,       // track_decay_<i>     0..10 s
     Sustain,     // track_sustain_<i>   0..100 %
-    Release      // track_release_<i>   0..20 s
+    Release,     // track_release_<i>   0..20 s
+    TargetKey,   // track_key_<i>       Choice Off, C..B
+    RootNote     // track_root_<i>      Int -1 (Auto)..127
 };
 
 enum class SectionParam {

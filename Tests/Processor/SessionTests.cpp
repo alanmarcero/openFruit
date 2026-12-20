@@ -587,6 +587,8 @@ TEST_CASE("mutateCurrentPatch skips protected parameters and undoes in one step"
     CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::Solo, 0))->load() == 0.0f);
     CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::MidiChannel, 0))->load() == 1.0f);
     CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::Timing, 0))->load() == 0.0f);
+    CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::TargetKey, 0))->load() == 0.0f);
+    CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::RootNote, 0))->load() == -1.0f);
     CHECK(processor.apvts().getRawParameterValue(lockedId)->load() == 0.0f);
     CHECK(processor.isPresetEdited());
     REQUIRE(processor.undo().canUndo());
