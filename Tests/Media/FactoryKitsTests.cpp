@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "FactoryKits.h"
+#include "Engine.h"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +56,7 @@ TEST_CASE("citrusKit provides 16 factory samples with expected metadata and peak
         REQUIRE(peak >= 0.5f);
         REQUIRE(peak < 1.0f);
         REQUIRE_THAT(peak, Catch::Matchers::WithinAbs(kExpectedPeaks[track], 1e-4f));
+        REQUIRE(std::ranges::all_of(sample->channels.front(), [](float s) { return std::isfinite(s); }));
     }
 }
 
@@ -82,5 +84,42 @@ TEST_CASE("legacyKit provides 16 factory samples with expected names and finite 
         REQUIRE(sample->numFrames() > 1000);
         REQUIRE(peakMagnitude(*sample) > 0.1f);
         REQUIRE(std::ranges::all_of(sample->channels.front(), [](float s) { return std::isfinite(s); }));
+    }
+}
+
+TEST_CASE("All 16 tracks render finite audible audio for both factory kits", "[FactoryKits]") {
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockFrames = 4096;
+    const std::array<std::pair<const char*, const Kit*>, 2> kits {{
+        { "citrusKit", &citrusKit() },
+        { "legacyKit", &legacyKit() }
+    }};
+
+    for (const auto& [kitName, kit] : kits) {
+        Engine engine;
+        engine.prepare(kSampleRate, kBlockFrames);
+        engine.setTrackCount(16);
+        for (int track = 0; track < kMaxTracks; ++track) {
+            INFO(kitName << " track " << track << " (" << (*kit)[static_cast<size_t>(track)]->name << ")");
+            engine.setSample(track, (*kit)[static_cast<size_t>(track)]);
+            engine.triggerTrack(track, 1.0f, 0);
+
+            std::vector<float> left(kBlockFrames, 0.0f);
+            std::vector<float> right(kBlockFrames, 0.0f);
+            engine.process(left.data(), right.data(), kBlockFrames, { 120.0, 0.0, false });
+
+            float peak = 0.0f;
+            bool allFinite = true;
+            for (int i = 0; i < kBlockFrames; ++i) {
+                const float l = left[static_cast<size_t>(i)];
+                const float r = right[static_cast<size_t>(i)];
+                if (!std::isfinite(l) || !std::isfinite(r))
+                    allFinite = false;
+                peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
+            }
+            REQUIRE(allFinite);
+            REQUIRE(peak > 0.01f);
+            engine.panic();
+        }
     }
 }
