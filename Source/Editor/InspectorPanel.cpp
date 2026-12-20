@@ -105,6 +105,30 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
                            true);
     trackPage_.addAndMakeVisible(stepRateSeg_);
 
+    keyLabel_.setText("KEY", juce::dontSendNotification);
+    keyLabel_.setFont(fonts_->label(10.5f));
+    keyLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackPage_.addAndMakeVisible(keyLabel_);
+
+    keyBox_.addItem("Off", 1);
+    for (int pitchClass = 0; pitchClass < 12; ++pitchClass)
+        keyBox_.addItem(juce::String(engine::midiNoteName(pitchClass + 12)).dropLastCharacters(1), pitchClass + 2);
+    keyBox_.setTitle("Target key");
+    keyBox_.setTooltip("Tune sequenced and auditioned hits to the nearest octave of this note (cancels detected detune in Auto mode)");
+    trackPage_.addAndMakeVisible(keyBox_);
+
+    rootLabel_.setText("ROOT", juce::dontSendNotification);
+    rootLabel_.setFont(fonts_->label(10.5f));
+    rootLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackPage_.addAndMakeVisible(rootLabel_);
+
+    rootBox_.addItem("Auto", 1);
+    for (int midiNote = 0; midiNote < 128; ++midiNote)
+        rootBox_.addItem(engine::midiNoteName(midiNote), midiNote + 2);
+    rootBox_.setTitle("Root note");
+    rootBox_.setTooltip("Override the sample's root note for Key tuning and MIDI playback (Auto uses detected pitch when clear, else C4 for MIDI)");
+    trackPage_.addAndMakeVisible(rootBox_);
+
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
         const auto& spec = kTrackKnobSpecs[i];
         trackKnobs_[i] = std::make_unique<FruitKnob>(spec.shortLabel, spec.title,
@@ -274,6 +298,8 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
 
 InspectorPanel::~InspectorPanel() {
     registry_.unregisterControl(&midiChBox_);
+    registry_.unregisterControl(&keyBox_);
+    registry_.unregisterControl(&rootBox_);
     registry_.unregisterControl(&stepRateSeg_);
 }
 
@@ -285,6 +311,8 @@ void InspectorPanel::setPalette(const Palette& palette) {
     trackIndexBadge_.setColour(juce::Label::textColourId, palette.accentPrimary);
     trackSampleLabel_.setColour(juce::Label::textColourId, palette.text);
     midiChLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    keyLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    rootLabel_.setColour(juce::Label::textColourId, palette.textDim);
     stepRateSeg_.setAccentColour(palette.accentPrimary);
     trackWaveform_.setPalette(palette);
     for (auto& knob : trackKnobs_) {
@@ -343,6 +371,34 @@ void InspectorPanel::bindTrackControls() {
         };
     }
     bindComboControl(midiChBox_, processor_, midiParamId, &registry_);
+
+    const auto keyParamId = params::trackId(params::TrackParam::TargetKey, trackIdx_);
+    keyAttachment_.reset();
+    if (auto* param = processor_.apvts().getParameter(keyParamId)) {
+        keyAttachment_ = std::make_unique<juce::ParameterAttachment>(*param,
+            [this](float value) {
+                keyBox_.setSelectedId(juce::jlimit(1, 13, juce::roundToInt(value) + 1), juce::dontSendNotification);
+            });
+        keyAttachment_->sendInitialUpdate();
+        keyBox_.onChange = [this] {
+            keyAttachment_->setValueAsCompleteGesture(static_cast<float>(keyBox_.getSelectedId() - 1));
+        };
+    }
+    bindComboControl(keyBox_, processor_, keyParamId, &registry_);
+
+    const auto rootParamId = params::trackId(params::TrackParam::RootNote, trackIdx_);
+    rootAttachment_.reset();
+    if (auto* param = processor_.apvts().getParameter(rootParamId)) {
+        rootAttachment_ = std::make_unique<juce::ParameterAttachment>(*param,
+            [this](float value) {
+                rootBox_.setSelectedId(juce::jlimit(1, 129, juce::roundToInt(value) + 2), juce::dontSendNotification);
+            });
+        rootAttachment_->sendInitialUpdate();
+        rootBox_.onChange = [this] {
+            rootAttachment_->setValueAsCompleteGesture(static_cast<float>(rootBox_.getSelectedId() - 2));
+        };
+    }
+    bindComboControl(rootBox_, processor_, rootParamId, &registry_);
 
     const auto timingParamId = params::trackId(params::TrackParam::Timing, trackIdx_);
     stepRateSeg_.bindChoiceParameter(processor_, timingParamId, &registry_);
@@ -499,17 +555,25 @@ void InspectorPanel::resized() {
         trackSampleLabel_.setBounds(hdr);
 
         tArea.removeFromTop(8);
-        const int waveH = juce::jlimit(74, 146, tArea.getHeight() / 4);
+        const int waveH = juce::jlimit(74, 146, (tArea.getHeight() - 36) / 4);
         trackWaveform_.setBounds(tArea.removeFromTop(waveH));
 
-        tArea.removeFromTop(10);
+        tArea.removeFromTop(8);
         auto routeRow = tArea.removeFromTop(28);
         midiChLabel_.setBounds(routeRow.removeFromLeft(34));
         midiChBox_.setBounds(routeRow.removeFromLeft(86));
         routeRow.removeFromLeft(8);
         stepRateSeg_.setBounds(routeRow);
 
-        tArea.removeFromTop(12);
+        tArea.removeFromTop(6);
+        auto tuneRow = tArea.removeFromTop(28);
+        keyLabel_.setBounds(tuneRow.removeFromLeft(34));
+        keyBox_.setBounds(tuneRow.removeFromLeft(86));
+        tuneRow.removeFromLeft(8);
+        rootLabel_.setBounds(tuneRow.removeFromLeft(42));
+        rootBox_.setBounds(tuneRow);
+
+        tArea.removeFromTop(10);
         const int colW = (tArea.getWidth() - 6) / 4;
         const int availH = juce::jmax(198, tArea.getHeight());
         const int rowH = juce::jlimit(64, 108, (availH - 12) / 3);

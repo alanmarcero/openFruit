@@ -151,6 +151,8 @@ private:
         RawParameter decay = nullptr;
         RawParameter sustain = nullptr;
         RawParameter release = nullptr;
+        RawParameter targetKey = nullptr;
+        RawParameter rootNote = nullptr;
     };
     struct SectionParameters {
         RawParameter page = nullptr;

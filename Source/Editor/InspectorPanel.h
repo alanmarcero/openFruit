@@ -70,6 +70,12 @@ private:
     LockableComboBox midiChBox_;
     std::unique_ptr<juce::ParameterAttachment> midiChAttachment_;
     SegmentedControl stepRateSeg_;
+    juce::Label keyLabel_;
+    LockableComboBox keyBox_;
+    std::unique_ptr<juce::ParameterAttachment> keyAttachment_;
+    juce::Label rootLabel_;
+    LockableComboBox rootBox_;
+    std::unique_ptr<juce::ParameterAttachment> rootAttachment_;
     std::array<std::unique_ptr<FruitKnob>, 12> trackKnobs_;
 
     juce::Component stepPage_;

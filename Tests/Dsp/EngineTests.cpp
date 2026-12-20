@@ -895,3 +895,129 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
     const float expectedNewNote = expectedExisting * 0.25f;
     REQUIRE_THAT(settledNewNote.back(), Catch::Matchers::WithinAbs(expectedNewNote, 0.002f));
 }
+
+TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override", "[Engine][pitch]") {
+    constexpr double sr = 48000.0;
+    const auto measureHz = [](const std::vector<float>& buffer, int startIdx, int endIdx) {
+        double firstCross = -1.0;
+        double lastCross = -1.0;
+        int cycles = -1;
+        for (int idx = startIdx + 1; idx < endIdx; ++idx) {
+            const float prev = buffer[static_cast<size_t>(idx - 1)];
+            const float curr = buffer[static_cast<size_t>(idx)];
+            if (prev <= 0.0f && curr > 0.0f) {
+                const double frac = static_cast<double>(-prev) / static_cast<double>(curr - prev);
+                const double exactPos = static_cast<double>(idx - 1) + frac;
+                if (firstCross < 0.0) {
+                    firstCross = exactPos;
+                }
+                lastCross = exactPos;
+                ++cycles;
+            }
+        }
+        return static_cast<double>(cycles) * sr / (lastCross - firstCross);
+    };
+
+    const double d5Plus25Hz = 440.0 * std::pow(2.0, (74.25 - 69.0) / 12.0);
+    const double f5Hz = 440.0 * std::pow(2.0, (77.0 - 69.0) / 12.0);
+    const double gSharp4Hz = 440.0 * std::pow(2.0, (68.0 - 69.0) / 12.0);
+    const double gSharp5Hz = 440.0 * std::pow(2.0, (80.0 - 69.0) / 12.0);
+
+    auto makeTonedSample = [&](double freqHz, int midiNote, float detuneCents, bool clear) {
+        auto sample = makeSineSample(sr, 24000, freqHz, 0.5f);
+        sample->tone.midiNote = midiNote;
+        sample->tone.fineDetuneCents = detuneCents;
+        sample->tone.hasClearTone = clear;
+        return sample;
+    };
+
+    // Nearest-octave key tuning cancels detected detune on triggerTrack and sequencer steps.
+    {
+        Engine engine;
+        engine.prepare(sr, 4096);
+        engine.setSample(0, makeTonedSample(d5Plus25Hz, 74, 25.0f, true));
+        auto cfg = engine.trackSettings(0);
+        cfg.targetKey = 5; // F: D -> F is +3 st
+        engine.setTrackSettings(0, cfg);
+
+        engine.triggerTrack(0, 1.0f, 0);
+        const auto auditionOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(auditionOut, 100, 2000), Catch::Matchers::WithinAbs(f5Hz, 1.5));
+
+        engine.panic();
+        cfg.targetKey = 8; // G#: tritone tie breaks to -6 st
+        engine.setTrackSettings(0, cfg);
+        engine.triggerTrack(0, 1.0f, 0);
+        const auto tritoneOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(tritoneOut, 100, 2000), Catch::Matchers::WithinAbs(gSharp4Hz, 1.5));
+
+        // Step semitone offset and track tune stack on top of target key as intervals.
+        engine.panic();
+        cfg.targetKey = 5;
+        cfg.tune = 2;
+        engine.setTrackSettings(0, cfg);
+        StepData step;
+        step.active = true;
+        step.velocity = 1.0f;
+        step.semitoneOffset = 1;
+        engine.setStep(0, Page::A, 0, step);
+        engine.setPlaying(true);
+        const auto stepOut = renderSingleBlock(engine, 2048, 120.0, 0.0, true);
+        REQUIRE_THAT(measureHz(stepOut, 100, 2000), Catch::Matchers::WithinAbs(gSharp5Hz, 1.5));
+    }
+
+    // Unclear tones stay unshifted in Auto mode; manual root override tunes without canceling detune.
+    {
+        Engine engine;
+        engine.prepare(sr, 4096);
+        engine.setSample(0, makeTonedSample(d5Plus25Hz, 48, 25.0f, false));
+        auto cfg = engine.trackSettings(0);
+        cfg.targetKey = 5;
+        engine.setTrackSettings(0, cfg);
+
+        engine.triggerTrack(0, 1.0f, 0);
+        const auto unclearKeyOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(unclearKeyOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 1.5));
+
+        engine.panic();
+        engine.noteOn(1, 60, 1.0f);
+        const auto unclearMidiOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(unclearMidiOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 1.5));
+
+        engine.panic();
+        cfg.rootNote = 74;
+        engine.setTrackSettings(0, cfg);
+        engine.triggerTrack(0, 1.0f, 0);
+        const auto overrideOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(overrideOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz * std::pow(2.0, 3.0 / 12.0), 1.5));
+    }
+
+    // MIDI noteOn tracks detected root, ignores targetKey, cancels detune in Auto, and shifts >24 st.
+    {
+        Engine engine;
+        engine.prepare(sr, 4096);
+        engine.setSample(0, makeTonedSample(d5Plus25Hz, 74, 25.0f, true));
+        auto cfg = engine.trackSettings(0);
+        cfg.targetKey = 0; // must not offset MIDI noteOn
+        engine.setTrackSettings(0, cfg);
+
+        engine.noteOn(1, 77, 1.0f);
+        const auto midiAutoOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(midiAutoOut, 100, 2000), Catch::Matchers::WithinAbs(f5Hz, 1.5));
+
+        engine.panic();
+        cfg.rootNote = 74; // manual override uses 0 detune cancel
+        engine.setTrackSettings(0, cfg);
+        engine.noteOn(1, 77, 1.0f);
+        const auto midiOverrideOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(midiOverrideOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz * std::pow(2.0, 3.0 / 12.0), 1.5));
+
+        engine.panic();
+        engine.setSample(0, makeTonedSample(130.8128, 36, 0.0f, true));
+        cfg.rootNote = -1;
+        engine.setTrackSettings(0, cfg);
+        engine.noteOn(1, 65, 1.0f); // +29 st above C2
+        const auto wideShiftOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(wideShiftOut, 100, 2000), Catch::Matchers::WithinAbs(130.8128 * std::pow(2.0, 29.0 / 12.0), 2.5));
+    }
+}
