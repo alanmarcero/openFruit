@@ -113,6 +113,68 @@ TEST_CASE("Processor exposes factory programs and switches current program", "[p
     CHECK(processor.presetName() == "Citrus");
 }
 
+TEST_CASE("All 5 factory presets render finite audio with expected transport and MIDI behavior", "[processor][programs][audio]") {
+    constexpr double kSampleRate = 48000.0;
+    constexpr int kBlockFrames = 512;
+    constexpr int kBlocks = 192; // ~2.05 s (1 bar at 120 BPM)
+
+    OpenFruitAudioProcessor processor;
+    REQUIRE(processor.getNumPrograms() == 5);
+
+    for (int index = 0; index < 5; ++index) {
+        const auto name = processor.getProgramName(index);
+        INFO("Preset " << index << ": " << name.toStdString());
+        processor.setCurrentProgram(index);
+        processor.prepareToPlay(kSampleRate, kBlockFrames);
+        processor.engine().setPlaying(true);
+
+        float transportPeak = 0.0f;
+        bool transportFinite = true;
+        juce::AudioBuffer<float> buffer(2, kBlockFrames);
+        juce::MidiBuffer midi;
+        for (int block = 0; block < kBlocks; ++block) {
+            buffer.clear();
+            midi.clear();
+            processor.processBlock(buffer, midi);
+            for (int ch = 0; ch < 2; ++ch) {
+                const float* data = buffer.getReadPointer(ch);
+                for (int i = 0; i < kBlockFrames; ++i) {
+                    if (!std::isfinite(data[i]))
+                        transportFinite = false;
+                    transportPeak = std::max(transportPeak, std::abs(data[i]));
+                }
+            }
+        }
+        REQUIRE(transportFinite);
+
+        if (name == "Blank") {
+            CHECK(transportPeak < 1.0e-5f);
+            processor.engine().setPlaying(false);
+            float midiPeak = 0.0f;
+            bool midiFinite = true;
+            for (int block = 0; block < 8; ++block) {
+                buffer.clear();
+                midi.clear();
+                if (block == 0)
+                    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(120)), 0);
+                processor.processBlock(buffer, midi);
+                for (int ch = 0; ch < 2; ++ch) {
+                    const float* data = buffer.getReadPointer(ch);
+                    for (int i = 0; i < kBlockFrames; ++i) {
+                        if (!std::isfinite(data[i]))
+                            midiFinite = false;
+                        midiPeak = std::max(midiPeak, std::abs(data[i]));
+                    }
+                }
+            }
+            REQUIRE(midiFinite);
+            CHECK(midiPeak > 0.01f);
+        } else {
+            CHECK(transportPeak > 0.01f);
+        }
+    }
+}
+
 TEST_CASE("CC 121 clears runtime MIDI CC overrides", "[processor][midi]") {
     OpenFruitAudioProcessor processor;
     processor.prepareToPlay(8000.0, 128);
