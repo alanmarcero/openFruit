@@ -15,6 +15,7 @@ struct ScheduledHit {
     double subSampleOffset = 0.0;
     float fineTuneCents = 0.0f;
     size_t sequence = 0;
+    float accentGain = 1.0f;
 };
 
 struct ScheduleContext {

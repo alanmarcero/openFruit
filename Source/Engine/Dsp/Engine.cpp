@@ -503,6 +503,7 @@ void Engine::process(float* left,
             voiceSettings.chokeGroup = hit.step.chokeGroup;
             voiceSettings.subSampleOffset = hit.subSampleOffset;
             voiceSettings.fineTuneCents = hit.fineTuneCents;
+            voiceSettings.accentGain = hit.accentGain;
             int semitone = hit.step.semitoneOffset;
             if (cfg.targetKey >= 0 && cfg.targetKey < 12) {
                 const auto root = sampleRootPitch(*samplePtr, cfg);

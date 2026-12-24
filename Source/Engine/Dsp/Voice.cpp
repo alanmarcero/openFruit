@@ -114,7 +114,7 @@ void Voice::start(const SampleData* sample,
     const float safeVel = std::clamp(rawVel, 0.0f, 1.0f);
     const float rawVol = std::isfinite(volumeGain) ? volumeGain : 0.0f;
     const float safeVol = std::max(0.0f, rawVol);
-    const float totalAmp = safeVel * safeVol;
+    const float totalAmp = safeVel * safeVol * settings.accentGain;
     gainLeft_ = totalAmp * std::cos(panAngle);
     gainRight_ = totalAmp * std::sin(panAngle);
     isPlaying_ = true;
