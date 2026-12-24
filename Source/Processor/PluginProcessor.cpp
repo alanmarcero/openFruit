@@ -333,6 +333,12 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     bridge.tapAudioBlock(tapPtrs, isMonoMain ? 1 : 2, numSamples);
 }
 
+void OpenFruitAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
+    // Run the engine so that a note-off during bypass still releases its voice.
+    processBlock(buffer, midiMessages);
+    buffer.clear();
+}
+
 int OpenFruitAudioProcessor::getNumPrograms() {
     ensureProgramCacheFresh();
     return std::max(1, static_cast<int>(cachedPrograms_.size()));

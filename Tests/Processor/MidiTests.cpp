@@ -337,3 +337,26 @@ TEST_CASE("Processor exposes 16 aux stereo buses and routes enabled track 16 exc
     CHECK(buffer.getMagnitude(2, 0, 256) > 0.1f);
     CHECK(buffer.getMagnitude(3, 0, 256) > 0.1f);
 }
+
+TEST_CASE("A note-off sent while bypassed releases the voice", "[processor][midi]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 256);
+    auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(4096, 0.8f) });
+    processor.engine().setSample(0, sample);
+    auto* releaseParam = processor.apvts().getParameter(params::trackId(params::TrackParam::Release, 0));
+    releaseParam->setValueNotifyingHost(releaseParam->convertTo0to1(0.01f));
+
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    processor.processBlock(audio, midi);
+    REQUIRE(audio.getMagnitude(0, 128, 128) > 0.1f);
+
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    processor.processBlockBypassed(audio, midi);
+    CHECK(audio.getMagnitude(0, 0, 256) == 0.0f);
+    midi.clear();
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 0, 256) < 0.05f);
+}
