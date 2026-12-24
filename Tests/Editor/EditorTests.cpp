@@ -861,3 +861,34 @@ TEST_CASE("Track inspector Key and Root controls bind per track", "[editor][insp
     CHECK(keyBox->getText() == "F");
     CHECK(rootBox->getText() == "C4");
 }
+
+TEST_CASE("Extended Settings hides buttons that have no callback", "[suite][settings]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto visibleButtons = [](const ::suite::ExtendedSettingsDialog::Callbacks& callbacks) {
+        ::suite::ExtendedSettingsDialog dialog({}, nullptr, nullptr, {}, callbacks);
+        juce::StringArray texts;
+        const auto visit = [&texts](auto&& self, juce::Component& parent) -> void {
+            for (auto* child : parent.getChildren()) {
+                if (auto* button = dynamic_cast<juce::TextButton*>(child); button != nullptr && button->isVisible())
+                    texts.add(button->getButtonText());
+                self(self, *child);
+            }
+        };
+        for (auto* child : dialog.getChildren())
+            if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(child))
+                for (int index = 0; index < tabs->getNumTabs(); ++index) visit(visit, *tabs->getTabContentComponent(index));
+        return texts;
+    };
+    const auto none = visibleButtons({});
+    for (const char* text : { "Load Scala (.scl)...", "Load Keyboard Map (.kbm)...", "Load AnaMark (.tun)...",
+                              "Reset to 12-TET", "Save CC Profile", "Load CC Profile" }) {
+        CAPTURE(text);
+        CHECK_FALSE(none.contains(text));
+    }
+    ::suite::ExtendedSettingsDialog::Callbacks callbacks;
+    callbacks.onResetTuning = [] {};
+    callbacks.onLoadCcProfile = [](const juce::File&) {};
+    const auto some = visibleButtons(callbacks);
+    CHECK(some.contains("Reset to 12-TET"));
+    CHECK(some.contains("Load CC Profile"));
+}
