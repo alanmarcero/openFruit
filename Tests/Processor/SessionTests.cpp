@@ -574,6 +574,7 @@ TEST_CASE("mutateCurrentPatch skips protected parameters and undoes in one step"
 
     auto* filterParam = processor.apvts().getParameter(params::trackId(TrackParam::LowPass, 0));
     const float initialFilter = filterParam->getValue();
+    const float initialOutputDb = processor.apvts().getRawParameterValue(params::kOutputDb)->load();
 
     processor.mutateCurrentPatch(1.0f);
 
@@ -582,7 +583,7 @@ TEST_CASE("mutateCurrentPatch skips protected parameters and undoes in one step"
     CHECK(processor.apvts().getRawParameterValue(params::kTrackCount)->load() == 1.0f);
     CHECK(processor.apvts().getRawParameterValue(params::kSongMode)->load() == 0.0f);
     CHECK(processor.apvts().getRawParameterValue(params::kMasterVol)->load() == 1.0f);
-    CHECK(processor.apvts().getRawParameterValue(params::kOutputDb)->load() == 0.0f);
+    CHECK(processor.apvts().getRawParameterValue(params::kOutputDb)->load() == initialOutputDb);
     CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::Mute, 0))->load() == 0.0f);
     CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::Solo, 0))->load() == 0.0f);
     CHECK(processor.apvts().getRawParameterValue(params::trackId(TrackParam::MidiChannel, 0))->load() == 1.0f);
