@@ -1101,3 +1101,10 @@ TEST_CASE("Validators and plugin scanners leave the last session alone", "[proce
     CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("auvaltool"));
     CHECK_FALSE(openfruit::suite::LastSessionState::isPluginHelperProcessName("live"));
 }
+
+TEST_CASE("Crash recovery checks the file the Standalone app saves", "[processor][session]") {
+#if JUCE_MAC
+    CHECK(openfruit::suite::LastSessionState::standaloneSettingsFile()
+          == juce::File("~/Library/Application Support/" JucePlugin_Name ".settings"));
+#endif
+}
