@@ -44,17 +44,24 @@ public:
         LastSessionState *owner_ = nullptr;
     };
 
+    // Validators and scanners must not save test values as the last session.
+    static bool isPluginHelperProcessName(const juce::String &exeLower)
+    {
+        return exeLower.contains("vst3_helper")
+            || exeLower.contains("manifest")
+            || exeLower.contains("pluginval")
+            || exeLower.contains("auval")
+            || exeLower.contains("auvaltool")
+            || exeLower.contains("scanner");
+    }
+
     static bool isPluginHelperProcess()
     {
-        const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+        // Inside a plugin, currentExecutableFile is the plugin binary, so ask for the host instead.
+        const auto exe = juce::File::getSpecialLocation(juce::File::hostApplicationPath)
                              .getFileNameWithoutExtension()
                              .toLowerCase();
-        return exe.contains("vst3_helper")
-            || exe.contains("manifest")
-            || exe.contains("pluginval")
-            || exe.contains("auval")
-            || exe.contains("auvaltool")
-            || exe.contains("scanner");
+        return isPluginHelperProcessName(exe);
     }
 
     LastSessionState(juce::AudioProcessor &processor, juce::String pluginFolderName)
