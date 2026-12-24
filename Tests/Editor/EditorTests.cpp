@@ -917,3 +917,52 @@ TEST_CASE("The Guide tab names only file types the editor accepts", "[suite][set
     }
     CHECK(types >= 3);
 }
+
+TEST_CASE("Extended Settings shows only the settings openFruit reads", "[suite][settings]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* bar = findVisible<UtilityBar>(*editor);
+    REQUIRE(bar != nullptr);
+    bar->onShowSettings();
+    auto* dialog = findVisible<::suite::ExtendedSettingsDialog>(*editor);
+    REQUIRE(dialog != nullptr);
+    juce::StringArray shown;
+    for (auto* child : dialog->getChildren())
+        if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(child)) {
+            shown.addArray(tabs->getTabNames());
+            for (int tab = 0; tab < tabs->getNumTabs(); ++tab)
+                for (auto* control : tabs->getTabContentComponent(tab)->getChildren()) {
+                    if (!control->isVisible()) continue;
+                    if (auto* button = dynamic_cast<juce::Button*>(control)) shown.add(button->getButtonText());
+                    if (auto* label = dynamic_cast<juce::Label*>(control)) shown.add(label->getText());
+                }
+        }
+    REQUIRE(shown.contains("Velocity Curve:"));
+    REQUIRE(shown.contains("Show Docked Bottom Hover Parameter Bar"));
+    for (const char* unread : {
+             "Zero-Latency Mode (0-sample lookahead)",
+             "Realtime Quality:",
+             "Offline Render Quality:",
+             "HW Safety Buffer:",
+             "Turbo MIDI (vs Authentic 31.25 kbps UART)",
+             "CPU Multicore Processing",
+             "OpenGL UI Acceleration (restart editor)",
+             "Aftertouch Curve:",
+             "Enable MPE (Per-Note Bend / Slide CC74 / Pressure)",
+             "Assignable Macros (1-8):",
+             "Polyphony Limit (0=Def):",
+             "Vintage Drift:",
+             "Voice Steal Priority:",
+             "Mono Note Priority:",
+             "Stereo Voice Spread:",
+             "Authentic Hardware DAC Character",
+             "Capture QWERTY Computer Keyboard (off by default in DAW)",
+             "Enable Mouse Scroll-Wheel on Knobs",
+             "Show Tooltips",
+             "Show On-Screen Keyboard",
+             "Post-FX" }) {
+        CAPTURE(unread);
+        CHECK_FALSE(shown.contains(unread));
+    }
+}

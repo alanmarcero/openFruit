@@ -446,9 +446,15 @@ void OpenFruitAudioProcessorEditor::toggleExtendedSettings() {
         cb.onSaveDefaults = [this] { processor_.extendedSettings().saveDefaults("openFruit"); };
         cb.onClose = [this] { resized(); };
 
+        // Hide the controls whose settings openFruit does not read.
+        const ::suite::ExtendedSettingsCapabilities caps{ .showZeroLatency = false, .showQuality = false,
+            .showSafetyBuffer = false, .showTurboMidi = false, .showMulticore = false, .showOpenGl = false,
+            .showAftertouch = false, .showMpe = false, .showMacros = false, .showVoiceControls = false,
+            .showVoiceSpread = false, .showAuthenticDac = false, .showQwerty = false, .showScrollWheel = false,
+            .showTooltips = false, .showKeyboard = false, .showPostFxTab = false };
         settingsDialog_ = std::make_unique<::suite::ExtendedSettingsDialog>(
             processor_.extendedSettings(), &processor_.midiCc(), &processor_.mtsClient(),
-            hw, std::move(cb), "openFruit");
+            hw, std::move(cb), "openFruit", caps);
         settingsDialog_->setTheme(makeToolbarTheme(lookAndFeel_.palette()));
         addChildComponent(*settingsDialog_);
     }
