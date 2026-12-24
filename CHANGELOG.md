@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.1
+
+- Adds Key and Root selectors to the Track tab. With a Key set, sequenced and auditioned hits shift by -6 to +5 semitones to the nearest octave of that note. Root sets the sample's root note; on Auto, the detected root is used, its fine detune is cancelled, and a sample with an unclear tone is not shifted.
+- MIDI notes play each sample relative to its root (Root, or the detected root on Auto) across +/-48 semitones; a sample with an unclear tone and Root on Auto plays from MIDI note 60.
+- Adds a tone filter next to the sample browser's search field. It shows only samples whose detected root is the chosen note, in any octave, and unclear tones (shown with ~) match on their detected note.
+
 ## v2.0.0
 
 - Rewrites the engine, sample analysis, processor and editor from scratch with the same features. Parameter IDs, sessions, presets and factory kits stay compatible with v1, so existing projects and `.preset` files open unchanged.
