@@ -493,3 +493,20 @@ TEST_CASE("Voice ADSR uses exponential RC curves with convex attack and concave 
     CHECK(left[960] < 0.30f);
     CHECK(left[960] > 0.01f);
 }
+
+TEST_CASE("The longest release falls below -60 dBFS within the reported 19 s tail", "[Voice][envelope][tail]") {
+    constexpr double rate = 8000.0;
+    const auto sample = makeConstantSample(rate, static_cast<int64_t>(rate * 25.0), 1.0f);
+    VoiceSettings settings;
+    settings.releaseSeconds = 20.0f;
+    Voice voice;
+    voice.start(sample.get(), 1.0f, 0, 0, rate, 1.0f, 0.0f, settings);
+    std::vector<float> left(static_cast<size_t>(rate * 19.0), 0.0f);
+    std::vector<float> right(left.size(), 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 64);
+    REQUIRE(left[63] > 0.5f);
+    voice.noteOff();
+    voice.renderNextBlock(left.data(), right.data(), static_cast<int>(left.size()));
+    CHECK(left[static_cast<size_t>(rate * 18.0)] > 0.001f);
+    CHECK(std::abs(left.back()) < 0.001f);
+}
