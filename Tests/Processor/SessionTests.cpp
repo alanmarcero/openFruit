@@ -1108,3 +1108,17 @@ TEST_CASE("Crash recovery checks the file the Standalone app saves", "[processor
           == juce::File("~/Library/Application Support/" JucePlugin_Name ".settings"));
 #endif
 }
+
+TEST_CASE("Restored toggles report exactly on or off", "[processor][state]") {
+    OpenFruitAudioProcessor processor;
+    std::vector<juce::AudioProcessorParameter*> toggles;
+    for (auto* parameter : processor.getParameters())
+        if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) toggles.push_back(parameter);
+    REQUIRE_FALSE(toggles.empty());
+    for (auto* toggle : toggles) toggle->setValueNotifyingHost(1.0f);
+    juce::MemoryBlock saved;
+    processor.getStateInformation(saved);
+    for (auto* toggle : toggles) toggle->setValueNotifyingHost(0.6f);
+    processor.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    for (auto* toggle : toggles) CHECK(toggle->getValue() == 1.0f);
+}

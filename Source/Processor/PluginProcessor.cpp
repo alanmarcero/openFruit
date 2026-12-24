@@ -541,6 +541,10 @@ void OpenFruitAudioProcessor::setStateInformation(const void* data, int sizeInBy
         ++stateRestoreDepth_;
         undo().suspend(true);
         apvts_.replaceState(state);
+        // replaceState skips a bool whose raw value rounds to the restored value.
+        std::ranges::for_each(getParameters(), [](juce::AudioProcessorParameter* parameter) {
+            if (auto* toggle = dynamic_cast<juce::AudioParameterBool*>(parameter)) parameter->setValue(toggle->get() ? 1.0f : 0.0f);
+        });
         syncParametersToEngine();
         if (files.isValid())
             openfruit::plugin::restoreSampleFiles(files, engine_, encodeCache_->cache);
