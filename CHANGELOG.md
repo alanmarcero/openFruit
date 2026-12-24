@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.0.2
+
+- The README screenshots show the current editor.
+- Notes released while the host bypasses openFruit stop. A long sample kept sounding after bypass ended.
+- pluginval, auval and the VST3 test host no longer write the last-session file.
+- Accent adds up to 6 dB on top of the step velocity. Above 17.6% it added no more level, and a step at full velocity got no accent. Sessions with Accent above 0 play their accented steps louder.
+- Extended Settings hides the tuning file and Reset to 12-TET buttons, which did nothing in openFruit.
+- Standalone crash recovery reads the settings file the app writes.
+- Switch parameters restore as fully on or off when a session loads.
+- The Settings Guide lists the file types that drag and drop imports (.preset, .xml, .fxp, .zip) and Esc as a close key. It named .syx and .mid files and a drag-out button that openFruit does not have.
+- The plugin reports a 19 s tail, which covers the longest release, so offline bounces keep the whole release. It reported no tail.
+- Extended Settings hides the controls that openFruit does not use, and the Post-FX tab.
+
 ## v2.0.1
 
 - Adds Key and Root selectors to the Track tab. With a Key set, sequenced and auditioned hits shift by -6 to +5 semitones to the nearest octave of that note. Root sets the sample's root note; on Auto, the detected root is used, its fine detune is cancelled, and a sample with an unclear tone is not shifted.
