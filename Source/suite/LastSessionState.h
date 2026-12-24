@@ -241,13 +241,17 @@ public:
 
     bool isDirty() const noexcept { return dirty_.load(std::memory_order_acquire); }
 
-private:
-    juce::File standaloneSettingsFile() const
+    // The file the Standalone app writes (LowLatencyStandaloneApp.cpp).
+    static juce::File standaloneSettingsFile()
     {
-        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile(pluginFolderName_)
-            .getChildFile(pluginFolderName_ + ".settings");
+        juce::PropertiesFile::Options options;
+        options.applicationName = juce::CharPointer_UTF8(JucePlugin_Name);
+        options.filenameSuffix = ".settings";
+        options.osxLibrarySubFolder = "Application Support";
+        return options.getDefaultFile();
     }
+
+private:
 
     void attachListeners()
     {
