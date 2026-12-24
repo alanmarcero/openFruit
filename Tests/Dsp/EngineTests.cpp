@@ -222,6 +222,30 @@ TEST_CASE("Engine periodic accents raise only matching step velocities", "[Engin
     CHECK_THAT(accented[6000], Catch::Matchers::WithinAbs(plain[6000], 0.001f));
 }
 
+TEST_CASE("Engine accents add up to 6 dB at any step velocity", "[Engine][sequencer][accent]") {
+    // A 0.25 impulse stays below the master clipper, so the first sample shows the voice gain.
+    const auto firstSample = [](float velocity, float accent) {
+        Engine engine;
+        engine.prepare(48000.0, 8192);
+        engine.setSample(0, makeConstantSample(48000.0, 1, 0.25f));
+        StepData step;
+        step.active = true;
+        step.velocity = velocity;
+        engine.setStep(0, Page::A, 0, step);
+        engine.setGroove({ 0.0f, accent, 4, 0.0f });
+        engine.setPlaying(true);
+        return renderSingleBlock(engine, 8192, 120.0, 0.0, true)[0];
+    };
+
+    for (const float velocity : { 0.85f, 1.0f }) {
+        CAPTURE(velocity);
+        const float plain = firstSample(velocity, 0.0f);
+        REQUIRE(plain > 0.0f);
+        CHECK_THAT(firstSample(velocity, 0.5f) / plain, Catch::Matchers::WithinAbs(1.5f, 0.001f));
+        CHECK_THAT(firstSample(velocity, 1.0f) / plain, Catch::Matchers::WithinAbs(2.0f, 0.001f));
+    }
+}
+
 TEST_CASE("Engine choke group stops an earlier voice on another track", "[Engine][sequencer]") {
     Engine engine;
     engine.prepare(48000.0, 8192);

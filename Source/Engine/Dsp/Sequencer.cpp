@@ -92,10 +92,8 @@ void Sequencer::schedule(const ScheduleContext& context,
 
             const double swungOffset = (patternStep % 2 == 1) ? static_cast<double>(swing + track.groove) : 0.0;
             const double stepOffset = static_cast<double>(step.timingOffset) + swungOffset + static_cast<double>(track.nudge);
-            StepData baseScheduledStep = step;
-            if (accentAmount > 0.0f && patternStep % accentEvery == 0) {
-                baseScheduledStep.velocity = std::clamp(step.velocity * (1.0f + accentAmount), 0.0f, 1.0f);
-            }
+            // The accent is a gain on top of the velocity, so that a step at full velocity also gets louder.
+            const float accentGain = accentAmount > 0.0f && patternStep % accentEvery == 0 ? 1.0f + accentAmount : 1.0f;
 
             for (int ratchet = 0; ratchet < step.ratchets; ++ratchet) {
                 const double baseEventPpq = stepStartPpq
@@ -104,7 +102,7 @@ void Sequencer::schedule(const ScheduleContext& context,
                     continue;
                 }
 
-                StepData ratchetStep = baseScheduledStep;
+                StepData ratchetStep = step;
                 double timingJitterSamples = 0.0;
                 float pitchJitterCents = 0.0f;
                 if (humanize > 0.0f) {
@@ -132,7 +130,7 @@ void Sequencer::schedule(const ScheduleContext& context,
 
                 const int offset = static_cast<int>(ceiled);
                 const double frac = std::clamp(ceiled - exactOffset, 0.0, 0.999999);
-                hits_[hitCount_] = { offset, trackIndex, ratchetStep, frac, pitchJitterCents, hitCount_ };
+                hits_[hitCount_] = { offset, trackIndex, ratchetStep, frac, pitchJitterCents, hitCount_, accentGain };
                 ++hitCount_;
             }
         }

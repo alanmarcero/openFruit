@@ -25,6 +25,7 @@ struct VoiceSettings {
     double subSampleOffset = 0.0;
     int chokeGroup = 0;
     int midiNote = -1;
+    float accentGain = 1.0f;
 };
 
 // Polyphonic sample playback voice. Holds a non-owning raw pointer to SampleData so the audio
