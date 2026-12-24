@@ -49,7 +49,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    // AdsrEnvelope's 20 s release limit falls to -60 dB after 18.7 s. No delay or reverb rings after it.
+    double getTailLengthSeconds() const override { return 19.0; }
 
     int getNumPrograms() override;
     int getCurrentProgram() override;
