@@ -324,6 +324,8 @@ private:
                 });
         };
         page->addAndMakeVisible(saveProf);
+        // Hide a button that has no callback: it would do nothing.
+        saveProf->setVisible(static_cast<bool>(cb_.onSaveCcProfile));
 
         auto *loadProf = new juce::TextButton("Load CC Profile");
         loadProf->setBounds(140, y, 120, 24);
@@ -340,6 +342,7 @@ private:
                 });
         };
         page->addAndMakeVisible(loadProf);
+        loadProf->setVisible(static_cast<bool>(cb_.onLoadCcProfile));
 
         // Right column: 8 Macro Knobs + Active CC summary
         const int rx = 360;
@@ -440,6 +443,8 @@ private:
         page->addAndMakeVisible(mtsLbl);
 
         auto addTuneBtn = [&](int by, const juce::String &txt, const juce::String &ext, std::function<void(const juce::File &)> fn) {
+            if (!fn)
+                return;
             auto *b = new juce::TextButton(txt);
             b->setBounds(rx, by, 180, 24);
             b->onClick = [this, ext, cbFn = std::move(fn)]() {
@@ -463,6 +468,7 @@ private:
         rstBtn->setBounds(rx, 150, 180, 24);
         rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
         page->addAndMakeVisible(rstBtn);
+        rstBtn->setVisible(static_cast<bool>(cb_.onResetTuning));
 
         return page;
     }
