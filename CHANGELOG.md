@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.3
+
+- Added `MISSING` sample badges, borders, and tooltips on rack pads and the inspector waveform, direct audio file drag-and-drop onto `InspectorPanel`, and full pitch/duration waveform readouts.
+- Fixed decimal-preserving `tune` and `rootNote` text parsing (`-6.5 st`, `L40`/`R40`, `Auto`), prevented 16-track compact step-badge overlap, and propagated all four colour themes live.
+- Added two-stage `Esc` search clearing in modals, macOS `Ctrl+click`/`Alt+click` step inspection, `TrackRow` drag page pinning during Song-Follow, and refreshed README screenshots.
+
 ## v2.0.2
 
 - The README screenshots show the current editor.
