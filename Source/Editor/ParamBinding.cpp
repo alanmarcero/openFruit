@@ -145,6 +145,14 @@ void bindSliderControl(LockableSlider& slider, OpenFruitAudioProcessor& processo
     if (auto* param = processor.apvts().getParameter(paramId))
         slider.setDoubleClickReturnValue(true, static_cast<double>(param->convertFrom0to1(param->getDefaultValue())));
 
+    auto previous = std::move(slider.onValueChange);
+    slider.onValueChange = [&slider, &processor, paramId, prev = std::move(previous)] {
+        if (slider.getProperties().contains("midiCcMirror"))
+            processor.midiCc().clearOverride(paramId);
+        if (prev)
+            prev();
+    };
+
     slider.onPopupMenu = [&slider, &processor, paramId, registry] {
         showThreeItemParamMenu(slider, processor, paramId, registry);
     };

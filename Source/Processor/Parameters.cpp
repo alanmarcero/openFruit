@@ -111,12 +111,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
             return juce::String(amount) + side;
         })
         .withValueFromStringFunction([](const juce::String& text) {
-            const float amount = text.retainCharacters("0123456789.").getFloatValue() / 100.0f;
-            if (text.containsIgnoreCase("l"))
+            const auto trimmed = text.trim();
+            if (trimmed.equalsIgnoreCase("c") || trimmed.equalsIgnoreCase("center") || trimmed.equalsIgnoreCase("centre"))
+                return 0.0f;
+            const float amount = std::abs(trimmed.trimCharactersAtStart("lLrR+ \t").getFloatValue()) / 100.0f;
+            if (trimmed.containsIgnoreCase("l"))
                 return -amount;
-            if (text.containsIgnoreCase("r"))
+            if (trimmed.containsIgnoreCase("r"))
                 return amount;
-            return text.getFloatValue() / 100.0f;
+            return trimmed.getFloatValue() / 100.0f;
         });
 
     const auto tune = juce::AudioParameterIntAttributes()
@@ -125,7 +128,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
             return sign + juce::String(semitones) + " st";
         })
         .withValueFromStringFunction([](const juce::String& text) {
-            return text.retainCharacters("-0123456789").getIntValue();
+            return juce::roundToInt(text.getFloatValue());
         });
 
     const auto barsAttr = juce::AudioParameterIntAttributes().withStringFromValueFunction([](int bars, int) {
@@ -152,15 +155,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
                     ++pitchClass;
                     ++pos;
                 }
-                if (pos == 1 && pos < trimmed.length() && trimmed[pos] == 'b') {
+                if (pos == 1 && pos < trimmed.length() && (trimmed[pos] == 'b' || trimmed[pos] == 'B')) {
                     --pitchClass;
                     ++pos;
                 }
-                const auto octaveText = trimmed.substring(pos);
-                if (octaveText.isNotEmpty() && octaveText.containsOnly("-0123456789"))
+                const auto octaveText = trimmed.substring(pos).trim();
+                const auto digits = octaveText.startsWithChar('-') ? octaveText.substring(1) : octaveText;
+                if (digits.isNotEmpty() && digits.containsOnly("0123456789"))
                     return std::clamp((octaveText.getIntValue() + 1) * 12 + pitchClass, 0, 127);
             }
-            return std::clamp(trimmed.retainCharacters("-0123456789").getIntValue(), -1, 127);
+            return std::clamp(juce::roundToInt(trimmed.getFloatValue()), -1, 127);
         });
 
     const juce::StringArray pageChoices { "Page A", "Page B", "Page C", "Page D" };

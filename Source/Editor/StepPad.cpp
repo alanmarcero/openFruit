@@ -168,6 +168,7 @@ void StepPad::paint(juce::Graphics& g) {
         };
 
         auto inner = cell.reduced(3.5f, 3.0f);
+        const bool compactProbPill = data_.probability < 1.0f && cell.getHeight() < 38.0f;
 
         if (data_.ratchets > 1) {
             const float dotY = cell.getY() + 5.0f;
@@ -181,7 +182,7 @@ void StepPad::paint(juce::Graphics& g) {
             }
         }
 
-        if (data_.semitoneOffset != 0) {
+        if (data_.semitoneOffset != 0 && !compactProbPill) {
             float topTextY = inner.getY();
             if (data_.ratchets > 1)
                 topTextY += 6.0f;
@@ -232,7 +233,7 @@ void StepPad::paint(juce::Graphics& g) {
             g.fillRect(rx - 1.0f, ry - 3.5f, 1.4f, 7.0f);
         }
 
-        if (data_.chokeGroup > 0) {
+        if (data_.chokeGroup > 0 && !compactProbPill) {
             g.setColour(inkForY(bottomRow.getCentreY()));
             g.setFont(fonts_->mono(10.0f));
             g.drawText("C" + juce::String(data_.chokeGroup), bottomRow.toNearestInt(),

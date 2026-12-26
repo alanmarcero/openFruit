@@ -286,17 +286,20 @@ public:
 
         // Filter bar
         auto filterRow = r.removeFromTop(26);
-        searchBox_.setBounds(filterRow.removeFromLeft(std::max(140, filterRow.getWidth() / 3)));
+        constexpr int kFilterControlsWidth = 6 + 110 + 4 + 94 + 4 + 74 + 4 + 78 + 4 + 112;
+        const int searchW = std::clamp(filterRow.getWidth() - kFilterControlsWidth,
+                                       120, std::max(140, filterRow.getWidth() / 3));
+        searchBox_.setBounds(filterRow.removeFromLeft(searchW));
         filterRow.removeFromLeft(6);
         catBox_.setBounds(filterRow.removeFromLeft(110));
         filterRow.removeFromLeft(4);
         tagBox_.setBounds(filterRow.removeFromLeft(94));
         filterRow.removeFromLeft(4);
-        favOnlyBtn_.setBounds(filterRow.removeFromLeft(68));
+        favOnlyBtn_.setBounds(filterRow.removeFromLeft(74));
         filterRow.removeFromLeft(4);
-        hideDupBtn_.setBounds(filterRow.removeFromLeft(72));
+        hideDupBtn_.setBounds(filterRow.removeFromLeft(78));
         filterRow.removeFromLeft(4);
-        auditionBtn_.setBounds(filterRow.removeFromLeft(94));
+        auditionBtn_.setBounds(filterRow.removeFromLeft(112));
         r.removeFromTop(8);
 
         // 3 panes

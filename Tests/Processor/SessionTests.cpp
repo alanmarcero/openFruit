@@ -1122,3 +1122,59 @@ TEST_CASE("Restored toggles report exactly on or off", "[processor][state]") {
     processor.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     for (auto* toggle : toggles) CHECK(toggle->getValue() == 1.0f);
 }
+
+TEST_CASE("Every parameter round-trips formatted text and parses plain zero and unit inputs", "[processor][parameters]") {
+    OpenFruitAudioProcessor processor;
+    const std::array<float, 5> stops { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+    std::ranges::for_each(processor.getParameters(), [&](juce::AudioProcessorParameter* rawParam) {
+        auto* param = dynamic_cast<juce::RangedAudioParameter*>(rawParam);
+        REQUIRE(param != nullptr);
+        CAPTURE(param->getParameterID());
+        const auto defText = param->getText(param->getDefaultValue(), 64);
+        CHECK(param->getText(param->getValueForText(defText), 64) == defText);
+        std::ranges::for_each(stops, [&](float stop) {
+            const auto text = param->getText(stop, 64);
+            CAPTURE(stop, text);
+            CHECK(param->getText(param->getValueForText(text), 64) == text);
+        });
+    });
+
+    const auto textAfterParse = [&](const juce::String& id, const juce::String& input) {
+        auto* param = processor.apvts().getParameter(id);
+        REQUIRE(param != nullptr);
+        return param->getText(param->getValueForText(input), 64);
+    };
+    CHECK(textAfterParse(openfruit::params::kMasterVol, "0") == "0.0 dB");
+    CHECK(textAfterParse(openfruit::params::kMasterVol, "-inf") == "-inf dB");
+    CHECK(textAfterParse(openfruit::params::kOutputDb, "0") == "0.0 dB");
+    CHECK(textAfterParse(openfruit::params::kOutputDb, "-6") == "-6.0 dB");
+    CHECK(textAfterParse(openfruit::params::trackId(openfruit::params::TrackParam::Volume, 0), "0") == "0.0 dB");
+
+    const auto panId = openfruit::params::trackId(openfruit::params::TrackParam::Pan, 0);
+    CHECK(textAfterParse(panId, "0") == "C");
+    CHECK(textAfterParse(panId, "Center") == "C");
+    CHECK(textAfterParse(panId, "L40") == "40 L");
+    CHECK(textAfterParse(panId, "40 L") == "40 L");
+    CHECK(textAfterParse(panId, "R40") == "40 R");
+    CHECK(textAfterParse(panId, "-40") == "40 L");
+    CHECK(textAfterParse(panId, "+40") == "40 R");
+
+    const auto tuneId = openfruit::params::trackId(openfruit::params::TrackParam::Tune, 0);
+    CHECK(textAfterParse(tuneId, "0") == "0 st");
+    CHECK(textAfterParse(tuneId, "-6") == "-6 st");
+    CHECK(textAfterParse(tuneId, "+6.0") == "+6 st");
+    CHECK(textAfterParse(tuneId, "-6.5") == "-6 st");
+    CHECK(textAfterParse(tuneId, "-6.6") == "-7 st");
+
+    const auto rootId = openfruit::params::trackId(openfruit::params::TrackParam::RootNote, 0);
+    CHECK(textAfterParse(rootId, "Auto") == "Auto");
+    CHECK(textAfterParse(rootId, "C4") == "C4");
+    CHECK(textAfterParse(rootId, "C-1") == "C-1");
+    CHECK(textAfterParse(rootId, "Bb3") == "A#3");
+    CHECK(textAfterParse(rootId, "60.0") == "C4");
+    CHECK(textAfterParse(rootId, "0") == "C-1");
+
+    CHECK(textAfterParse(openfruit::params::trackId(openfruit::params::TrackParam::Drive, 0), "50%") == "50%");
+    CHECK(textAfterParse(openfruit::params::trackId(openfruit::params::TrackParam::LowPass, 0), "100 Hz") == "100 Hz");
+    CHECK(textAfterParse(openfruit::params::trackId(openfruit::params::TrackParam::LowPass, 0), "1.5 kHz") == "1.50 kHz");
+}

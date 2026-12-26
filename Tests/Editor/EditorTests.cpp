@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "Editor/PluginEditor.h"
 #include "Engine/PitchAnalyzer.h"
@@ -7,6 +8,7 @@
 #include "Processor/PluginProcessor.h"
 
 #include <algorithm>
+#include <ranges>
 #include <set>
 #include <vector>
 
@@ -1124,4 +1126,211 @@ TEST_CASE("Output gain value menu includes 0.0 dB and theme changes update child
     editor->refresh();
     const auto lightPalette = getPalette(static_cast<openfruit::engine::Theme>(2));
     CHECK(editor->getLookAndFeel().findColour(juce::AlertWindow::backgroundColourId) == lightPalette.panel);
+}
+
+TEST_CASE("Global keyboard shortcuts stay inert while an inline label or text editor is active", "[editor][keyboard]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+
+    auto* swingParam = processor.apvts().getParameter(openfruit::params::kSwing);
+    REQUIRE(swingParam != nullptr);
+    swingParam->beginChangeGesture();
+    swingParam->setValueNotifyingHost(swingParam->convertTo0to1(0.25f));
+    swingParam->endChangeGesture();
+    REQUIRE(processor.undo().canUndo());
+
+    juce::Label* editableLabel = nullptr;
+    const auto findEditable = [&](const auto& self, juce::Component& parent) -> void {
+        if (editableLabel != nullptr)
+            return;
+        std::ranges::for_each(parent.getChildren(), [&](juce::Component* child) {
+            if (editableLabel != nullptr || !child->isVisible())
+                return;
+            if (auto* label = dynamic_cast<juce::Label*>(child); label != nullptr && label->isEditable()) {
+                editableLabel = label;
+                return;
+            }
+            self(self, *child);
+        });
+    };
+    findEditable(findEditable, *editor);
+
+    juce::Label fallbackLabel;
+    if (editableLabel == nullptr) {
+        fallbackLabel.setEditable(true);
+        fallbackLabel.setBounds(0, 0, 40, 20);
+        editor->addAndMakeVisible(fallbackLabel);
+        editableLabel = &fallbackLabel;
+    }
+
+    editableLabel->showEditor();
+    REQUIRE(editableLabel->isBeingEdited());
+
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+    CHECK_FALSE(editor->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
+    CHECK_FALSE(processor.engine().isPlaying());
+    CHECK_FALSE(editor->keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    CHECK(inspector->selectedTrack() == 0);
+    CHECK_FALSE(editor->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK_THAT(swingParam->convertFrom0to1(swingParam->getValue()), Catch::Matchers::WithinAbs(0.25f, 1.0e-3f));
+
+    editableLabel->hideEditor(true);
+    REQUIRE_FALSE(editableLabel->isBeingEdited());
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    CHECK(inspector->selectedTrack() == 1);
+
+    auto* outParam = processor.apvts().getParameter(openfruit::params::kOutputDb);
+    REQUIRE(outParam != nullptr);
+    outParam->setValueNotifyingHost(outParam->getDefaultValue());
+    const float defaultOutDb = outParam->convertFrom0to1(outParam->getDefaultValue());
+    processor.midiCc().assignCc(openfruit::params::kOutputDb, 21);
+    REQUIRE(processor.midiCc().applyCc(21, 127));
+    REQUIRE(processor.midiCc().overrideFor(openfruit::params::kOutputDb).has_value());
+    REQUIRE(processor.midiCc().resetParamToDefault(openfruit::params::kOutputDb));
+    CHECK_FALSE(processor.midiCc().overrideFor(openfruit::params::kOutputDb).has_value());
+    CHECK(juce::approximatelyEqual(processor.midiCc().valueFor(openfruit::params::kOutputDb), defaultOutDb));
+
+    LockableSlider* outSlider = nullptr;
+    const auto findOutSlider = [&](const auto& self, juce::Component& parent) -> void {
+        if (outSlider != nullptr) return;
+        std::ranges::for_each(parent.getChildren(), [&](juce::Component* child) {
+            if (outSlider != nullptr) return;
+            if (auto* s = dynamic_cast<LockableSlider*>(child);
+                s != nullptr && s->getComponentID() == openfruit::params::kOutputDb) {
+                outSlider = s;
+                return;
+            }
+            self(self, *child);
+        });
+    };
+    findOutSlider(findOutSlider, *editor);
+    REQUIRE(outSlider != nullptr);
+    REQUIRE(processor.midiCc().applyCc(21, 127));
+    editor->refresh();
+    REQUIRE(processor.midiCc().overrideFor(openfruit::params::kOutputDb).has_value());
+    outSlider->setValue(static_cast<double>(defaultOutDb), juce::sendNotificationSync);
+    CHECK_FALSE(processor.midiCc().overrideFor(openfruit::params::kOutputDb).has_value());
+    editor->refresh();
+    CHECK(juce::approximatelyEqual(static_cast<float>(outSlider->getValue()), defaultOutDb));
+}
+
+TEST_CASE("Capture Wave 2 high-resolution renders across views, themes, and sizes", "[editor][screenshots]") {
+    const auto dirPath = juce::SystemStats::getEnvironmentVariable("OPENFRUIT_WAVE2_RENDERS", {});
+    if (dirPath.isEmpty())
+        SKIP("Set OPENFRUIT_WAVE2_RENDERS to capture high-res snapshots");
+
+    juce::ScopedJuceInitialiser_GUI gui;
+    const juce::File outDir(dirPath);
+    REQUIRE(outDir.createDirectory().wasOk());
+
+    OpenFruitAudioProcessor processor;
+    processor.setRateAndBufferSizeDetails(48000, 480);
+    processor.prepareToPlay(48000, 480);
+    auto editor = openEditor(processor);
+
+    const auto save = [&](const juce::String& filename) {
+        editor->refresh();
+        juce::StringArray problems;
+        checkLayout(*editor, problems);
+        INFO(filename << ": " << problems.joinIntoString("; "));
+        CHECK(problems.isEmpty());
+        const auto snapshot = editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f);
+        REQUIRE(snapshot.isValid());
+        const auto dest = outDir.getChildFile(filename);
+        dest.deleteFile();
+        juce::FileOutputStream stream(dest);
+        REQUIRE(stream.openedOk());
+        REQUIRE(juce::PNGImageFormat().writeImageToStream(snapshot, stream));
+    };
+
+    const auto runAudio = [&](int blocks) {
+        juce::AudioBuffer<float> buffer(2, 480);
+        juce::MidiBuffer midi;
+        std::ranges::for_each(std::views::iota(0, blocks), [&](int) {
+            buffer.clear();
+            midi.clear();
+            processor.processBlock(buffer, midi);
+        });
+    };
+
+    processor.engine().setPlaying(true);
+    runAudio(62);
+
+    auto* themeBox = findVisible<juce::ComboBox>(*editor, "Theme");
+    REQUIRE(themeBox != nullptr);
+    const std::array<const char*, 4> themeSlugs { "theme0-cyberpunk", "theme1-classic", "theme2-outrun", "theme3-acid" };
+
+    editor->setSize(1280, 800);
+    std::ranges::for_each(std::views::iota(0, 4), [&](int idx) {
+        themeBox->setSelectedId(idx + 1, juce::sendNotificationSync);
+        save("default-1280x800-rack-" + juce::String(themeSlugs[static_cast<size_t>(idx)]) + ".png");
+    });
+    themeBox->setSelectedId(1, juce::sendNotificationSync);
+
+    auto stepData = processor.engine().step(1, openfruit::engine::Page::A, 3);
+    stepData.active = true;
+    stepData.ratchets = 3;
+    stepData.probability = 0.75f;
+    stepData.sampleStart = 0.1f;
+    stepData.sampleEnd = 0.85f;
+    stepData.semitoneOffset = 5;
+    stepData.chokeGroup = 2;
+    processor.engine().setStep(1, openfruit::engine::Page::A, 3, stepData);
+    editor->refresh();
+    auto* pad = findVisible<StepPad>(*editor, "Track 2 step 4");
+    REQUIRE(pad != nullptr);
+    click(*pad, 1, juce::ModifierKeys::rightButtonModifier);
+    save("default-1280x800-step-inspector.png");
+
+    click(*findButton(*editor, "16"));
+    click(*findButton(*editor, "Song"));
+    auto* sec2Bars = processor.apvts().getParameter(openfruit::params::sectionId(openfruit::params::SectionParam::Bars, 1));
+    auto* sec1Fill = processor.apvts().getParameter(openfruit::params::sectionId(openfruit::params::SectionParam::Fill, 0));
+    sec2Bars->setValueNotifyingHost(sec2Bars->convertTo0to1(4.0f));
+    sec1Fill->setValueNotifyingHost(1.0f);
+    runAudio(240);
+    save("default-1280x800-song-arranger-16tracks.png");
+
+    editor->setSize(1100, 700);
+    save("min-1100x700-song-arranger-16tracks.png");
+
+    click(*findButton(*editor, "Song"));
+    click(*findButton(*editor, "8"));
+    click(*findButton(*editor, "TRACK"));
+    std::ranges::for_each(std::views::iota(0, 4), [&](int idx) {
+        themeBox->setSelectedId(idx + 1, juce::sendNotificationSync);
+        save("min-1100x700-rack-" + juce::String(themeSlugs[static_cast<size_t>(idx)]) + ".png");
+    });
+    themeBox->setSelectedId(1, juce::sendNotificationSync);
+
+    const auto previousFolder = processor.sampleFolder();
+    const auto sampleDir = outDir.getChildFile("tmp-samples");
+    sampleDir.deleteRecursively();
+    sampleDir.createDirectory();
+    const auto addSample = [&](const juce::String& fileName, int midiNote, double freq, double secs, bool clear) {
+        const auto wav = sampleDir.getChildFile(fileName);
+        writeTestWav(wav, secs);
+        const auto stamp = openfruit::engine::fileStamp(wav.getFullPathName().toStdString());
+        REQUIRE(stamp.has_value());
+        openfruit::engine::ToneAnalysis tone;
+        tone.durationSeconds = secs;
+        tone.dominantFrequencyHz = freq;
+        tone.hasClearTone = clear;
+        tone.midiNote = midiNote;
+        tone.noteName = openfruit::engine::midiNoteName(midiNote);
+        processor.toneCache().put(wav.getFullPathName().toStdString(), *stamp, tone);
+    };
+    addSample("kick_sub_F1.wav", 29, 43.65, 0.35, true);
+    addSample("snare_body_D2.wav", 38, 73.42, 0.25, true);
+    addSample("hat_closed_tight.wav", 66, 369.99, 0.08, false);
+    addSample("lead_stab_C4.wav", 60, 261.63, 0.30, true);
+    editor->openSampleBrowser(0, sampleDir);
+    save("min-1100x700-sample-browser.png");
+
+    editor->setSize(1280, 800);
+    save("default-1280x800-sample-browser.png");
+    processor.setSampleFolder(previousFolder);
+    sampleDir.deleteRecursively();
 }
