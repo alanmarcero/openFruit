@@ -1,4 +1,5 @@
 #include "InspectorPanel.h"
+#include "Engine/AudioDecoder.h"
 #include "Engine/PitchAnalyzer.h"
 #include "FruitLookAndFeel.h"
 
@@ -340,6 +341,8 @@ void InspectorPanel::setTab(Tab tab) {
     trackPage_.setVisible(tab == Tab::Track);
     stepPage_.setVisible(tab == Tab::Step);
     refreshFromState();
+    if (onTabChanged)
+        onTabChanged(activeTab_);
 }
 
 void InspectorPanel::setTarget(int trackIdx, engine::Page page, int stepIdx, int visibleTrackCount) {
@@ -347,6 +350,8 @@ void InspectorPanel::setTarget(int trackIdx, engine::Page page, int stepIdx, int
     const int clampedTrack = std::clamp(trackIdx, 0, visibleTrackCount_ - 1);
     const int clampedStep = std::clamp(stepIdx, 0, engine::kStepsPerPage - 1);
     const bool trackChanged = clampedTrack != trackIdx_;
+    if (stepGestureOpen_ && (trackChanged || page != shownPage_ || clampedStep != stepIdx_))
+        commitStepGesture();
 
     trackIdx_ = clampedTrack;
     shownPage_ = page;
@@ -428,21 +433,30 @@ void InspectorPanel::refreshTrackView() {
 
     juce::String name = "Track " + juce::String(trackIdx_ + 1);
     juce::String badge;
-    if (sample != nullptr) {
-        if (!sample->name.empty())
-            name = sample->name;
-        juce::String note = sample->tone.noteName;
-        if (!sample->tone.hasClearTone)
-            note = "~" + note;
-        badge = note + " | " + juce::String(engine::formatDuration(sample->tone));
+    const bool missing = sample != nullptr && !sample->isLoaded;
+    if (sample != nullptr && !sample->name.empty())
+        name = sample->name;
+    if (missing) {
+        badge = "MISSING";
+        trackWaveform_.setTooltip(name + " — sample file could not be loaded. Drop an audio file here or click Browse.");
     }
+    if (sample != nullptr && sample->isLoaded) {
+        badge = juce::String(engine::formatTone(sample->tone)) + " | "
+            + juce::String(engine::formatDuration(sample->tone));
+        trackWaveform_.setTooltip(name + " — " + badge + " (drop audio file to replace)");
+    }
+    if (sample == nullptr)
+        trackWaveform_.setTooltip("Waveform and detected pitch for the selected track (drop audio file to load)");
 
+    trackSampleLabel_.setColour(juce::Label::textColourId, missing ? palette_.danger : palette_.text);
     trackSampleLabel_.setText(name, juce::dontSendNotification);
     if (sample != lastWaveSample_) {
         lastWaveSample_ = sample;
         trackWaveform_.setSample(sample);
         stepWaveform_.setSample(sample);
     }
+    trackWaveform_.setMissing(missing);
+    stepWaveform_.setMissing(missing);
     trackWaveform_.setOverlayBadge(badge);
 
     const int timingVal = juce::jlimit(
@@ -530,6 +544,44 @@ void InspectorPanel::paint(juce::Graphics& g) {
         g.setColour(palette_.panelEdge);
         g.drawRoundedRectangle(badge.reduced(0.5f), 5.0f, 1.0f);
     }
+}
+
+void InspectorPanel::paintOverChildren(juce::Graphics& g) {
+    if (!fileDragHover_)
+        return;
+    g.setColour(palette_.accentPrimary);
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 8.0f, 2.0f);
+}
+
+bool InspectorPanel::isInterestedInFileDrag(const juce::StringArray& files) {
+    return std::ranges::any_of(files, [](const juce::String& path) {
+        return engine::isSupportedAudioFile(path.toStdString());
+    });
+}
+
+void InspectorPanel::fileDragEnter(const juce::StringArray&, int, int) {
+    fileDragHover_ = true;
+    repaint();
+}
+
+void InspectorPanel::fileDragExit(const juce::StringArray&) {
+    fileDragHover_ = false;
+    repaint();
+}
+
+void InspectorPanel::filesDropped(const juce::StringArray& files, int, int) {
+    fileDragHover_ = false;
+    repaint();
+    const auto it = std::ranges::find_if(files, [](const juce::String& path) {
+        return engine::isSupportedAudioFile(path.toStdString());
+    });
+    if (it == files.end())
+        return;
+    if (!processor_.loadSampleFile(trackIdx_, juce::File(*it)))
+        return;
+    refreshFromState();
+    if (onSampleLoaded)
+        onSampleLoaded();
 }
 
 void InspectorPanel::resized() {

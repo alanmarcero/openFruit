@@ -12,7 +12,7 @@ namespace openfruit::editor {
 class StepPad final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
 public:
     StepPad(int trackIdx, int stepIdx);
-    ~StepPad() override = default;
+    ~StepPad() override;
 
     void setPalette(const Palette& palette);
     void setStepData(const engine::StepData& data);
@@ -58,6 +58,7 @@ private:
     int dragStartTune_ = 0;
     bool tuneDragged_ = false;
     bool tuneGesture_ = false;
+    bool leftGesture_ = false;
     juce::Point<int> dragStartPos_;
     float dragStartVelocity_ = 0.85f;
 };

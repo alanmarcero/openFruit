@@ -966,3 +966,162 @@ TEST_CASE("Extended Settings shows only the settings openFruit reads", "[suite][
         CHECK_FALSE(shown.contains(unread));
     }
 }
+
+TEST_CASE("Missing samples show MISSING badges in the rack and inspector", "[editor][samples][missing]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    processor.loadSample(0, openfruit::engine::makeMissingSample("/nonexistent/lost_kick.wav"));
+    auto editor = openEditor(processor);
+
+    auto* row = findVisible<TrackRow>(*editor);
+    REQUIRE(row != nullptr);
+    auto* padBtn = findVisible<SamplePadButton>(*row);
+    REQUIRE(padBtn != nullptr);
+    CHECK(padBtn->isMissing());
+    CHECK(padBtn->noteBadge() == "MISSING");
+
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+    auto* wave = findVisible<WaveformView>(*inspector, "Track waveform");
+    REQUIRE(wave != nullptr);
+    CHECK(wave->isMissing());
+    CHECK(wave->overlayBadge() == "MISSING");
+}
+
+TEST_CASE("Inspector panel loads audio files dropped onto the selected track", "[editor][inspector][dnd]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-inspector-dnd");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    const auto wav = dir.getChildFile("dropped_clap.wav");
+    writeTestWav(wav, 0.12);
+
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    editor->selectTrack(2);
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+
+    CHECK_FALSE(inspector->isInterestedInFileDrag({ dir.getChildFile("readme.txt").getFullPathName() }));
+    CHECK(inspector->isInterestedInFileDrag({ wav.getFullPathName() }));
+    inspector->filesDropped({ wav.getFullPathName() }, 20, 20);
+
+    const auto loaded = processor.engine().sample(2);
+    REQUIRE(loaded != nullptr);
+    CHECK(loaded->isLoaded);
+    CHECK(loaded->name == "dropped_clap");
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Sample browser Esc clears search before closing and file drops clear active filters", "[editor][browser]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-filter-esc");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    const auto kick = dir.getChildFile("alpha_kick.wav");
+    const auto snare = dir.getChildFile("beta_snare.wav");
+    writeTestWav(kick, 0.10);
+    writeTestWav(snare, 0.12);
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    auto editor = openEditor(processor);
+    auto* modal = editor->openSampleBrowser(0, dir);
+    REQUIRE(modal != nullptr);
+    REQUIRE(modal->getNumRows() == 2);
+
+    auto* search = findVisible<juce::TextEditor>(*modal, "Search samples");
+    REQUIRE(search != nullptr);
+    search->setText("zzz", false);
+    if (search->onTextChange)
+        search->onTextChange();
+    CHECK(modal->getNumRows() == 0);
+
+    modal->filesDropped({ dir.getChildFile("notes.txt").getFullPathName(), snare.getFullPathName() }, 10, 10);
+    CHECK(search->getText().isEmpty());
+    CHECK(modal->getNumRows() == 2);
+
+    search->setText("alpha", false);
+    if (search->onTextChange)
+        search->onTextChange();
+    CHECK(modal->getNumRows() == 1);
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(findVisible<SampleBrowserModal>(*editor) != nullptr);
+    CHECK(search->getText().isEmpty());
+    CHECK(modal->getNumRows() == 2);
+
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(findVisible<SampleBrowserModal>(*editor) == nullptr);
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Alt-click inspects a step without toggling and middle-click leaves steps unchanged", "[editor][steps]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    auto* pad = findVisible<StepPad>(*editor, "Track 2 step 2");
+    REQUIRE(pad != nullptr);
+    const bool initialActive = processor.engine().step(1, openfruit::engine::Page::A, 1).active;
+
+    click(*pad, 1, juce::ModifierKeys::middleButtonModifier);
+    CHECK(processor.engine().step(1, openfruit::engine::Page::A, 1).active == initialActive);
+
+    click(*pad, 1, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+    CHECK(processor.engine().step(1, openfruit::engine::Page::A, 1).active == initialActive);
+    auto* inspector = findVisible<InspectorPanel>(*editor);
+    REQUIRE(inspector != nullptr);
+    CHECK(inspector->activeTab() == InspectorPanel::Tab::Step);
+    CHECK(inspector->selectedTrack() == 1);
+    CHECK(inspector->selectedStep() == 1);
+}
+
+TEST_CASE("Right-click and Alt-click never activate toolbar buttons or unbound Patch Library actions", "[editor][mouse]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+
+    auto* playBtn = findButton(*editor, "Play");
+    auto* libBtn = findButton(*editor, "Library");
+    REQUIRE(playBtn != nullptr);
+    REQUIRE(libBtn != nullptr);
+
+    click(*playBtn, 1, juce::ModifierKeys::rightButtonModifier);
+    click(*playBtn, 1, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+    CHECK_FALSE(processor.engine().isPlaying());
+
+    click(*libBtn, 1, juce::ModifierKeys::rightButtonModifier);
+    CHECK(findVisible<::suite::PatchBrowserComponent>(*editor) == nullptr);
+
+    click(*libBtn, 1, juce::ModifierKeys::leftButtonModifier);
+    auto* patchBrowser = findVisible<::suite::PatchBrowserComponent>(*editor);
+    REQUIRE(patchBrowser != nullptr);
+    CHECK(findButton(*patchBrowser, "Exp .syx") == nullptr);
+
+    juce::StringArray missingTitles;
+    checkControlTitles(*patchBrowser, missingTitles);
+    CHECK(missingTitles.isEmpty());
+}
+
+TEST_CASE("Output gain value menu includes 0.0 dB and theme changes update child LookAndFeel colours", "[editor][themes][menus]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    juce::PopupMenu menu;
+    std::vector<float> values;
+    processor.midiCc().addValueMenuItems(menu, openfruit::params::kOutputDb, values);
+    juce::StringArray labels;
+    juce::PopupMenu::MenuItemIterator it(menu);
+    while (it.next())
+        labels.add(it.getItem().text);
+    CHECK(labels.contains("0.0 dB"));
+
+    processor.apvts().getParameter(openfruit::params::kSongMode)->setValueNotifyingHost(1.0f);
+    auto editor = openEditor(processor);
+    auto* themeBox = findVisible<juce::ComboBox>(*editor, "Theme");
+    REQUIRE(themeBox != nullptr);
+    themeBox->setSelectedId(3, juce::sendNotificationSync); // Minimal Light
+    editor->refresh();
+    const auto lightPalette = getPalette(static_cast<openfruit::engine::Theme>(2));
+    CHECK(editor->getLookAndFeel().findColour(juce::AlertWindow::backgroundColourId) == lightPalette.panel);
+}

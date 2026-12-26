@@ -12,7 +12,7 @@
 
 namespace openfruit::editor {
 
-class PlayButton final : public juce::Button {
+class PlayButton final : public PopupButton {
 public:
     PlayButton();
     void setPalette(const Palette& palette);
@@ -64,7 +64,7 @@ private:
     SegmentedControl patternSeg_;
     LockableToggleButton songToggle_ { "Song" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> songAttachment_;
-    juce::ToggleButton followToggle_ { "Follow" };
+    LockableToggleButton followToggle_ { "Follow" };
 
     FruitKnob swingKnob_;
     FruitKnob accentKnob_;

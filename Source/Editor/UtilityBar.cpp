@@ -7,7 +7,7 @@
 namespace openfruit::editor {
 
 IconButton::IconButton(Icon icon, const juce::String& title, const juce::String& tooltip)
-    : juce::Button(title), icon_(icon), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
+    : PopupButton(title), icon_(icon), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
     setTitle(title);
     setTooltip(tooltip);
     setClickingTogglesState(false);
@@ -69,7 +69,7 @@ void IconButton::paintButton(juce::Graphics& g, bool hover, bool down) {
 }
 
 PresetButton::PresetButton()
-    : juce::Button("Presets"), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
+    : PopupButton("Presets"), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
     setTitle("Presets");
     setTooltip("Browse factory and saved kits");
     setClickingTogglesState(false);
@@ -344,10 +344,10 @@ void UtilityBar::resized() {
 
     abSeg_.setBounds(leftX, y, 58, btnH);
     leftX += 62;
-    copyAToB_.setBounds(leftX, y, 36, btnH);
-    leftX += 38;
-    copyBToA_.setBounds(leftX, y, 36, btnH);
-    leftX += 46;
+    copyAToB_.setBounds(leftX, y, 42, btnH);
+    leftX += 44;
+    copyBToA_.setBounds(leftX, y, 42, btnH);
+    leftX += 50;
 
     int rightX = getWidth() - 12;
     themeBox_.setBounds(rightX - 154, y, 154, btnH);

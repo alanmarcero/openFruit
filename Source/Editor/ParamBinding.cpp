@@ -365,6 +365,13 @@ void WaveformView::setSample(engine::SamplePtr sample) {
     repaint();
 }
 
+void WaveformView::setMissing(bool missing) {
+    if (isMissing_ == missing)
+        return;
+    isMissing_ = missing;
+    repaint();
+}
+
 void WaveformView::setOverlayBadge(const juce::String& badge) {
     if (overlayBadge_ == badge)
         return;
@@ -501,25 +508,38 @@ void WaveformView::paint(juce::Graphics& g) {
         }
     }
 
+    if (isMissing_) {
+        g.setColour(palette_.danger);
+        g.setFont(fonts_->label(11.5f));
+        g.drawFittedText("Missing sample — drop audio or click Browse",
+                         inner.reduced(8.0f, 4.0f).toNearestInt(),
+                         juce::Justification::centred, 2);
+    }
+
     if (overlayBadge_.isNotEmpty()) {
         const auto font = fonts_->mono(10.5f);
-        const int textW = juce::roundToInt(juce::TextLayout::getStringWidth(font, overlayBadge_)) + 12;
+        const int textW = juce::jmin(juce::roundToInt(inner.getWidth()) - 8,
+                                     juce::roundToInt(juce::TextLayout::getStringWidth(font, overlayBadge_)) + 12);
         const auto pill = juce::Rectangle<float>(inner.getRight() - static_cast<float>(textW) - 4.0f,
                                                  inner.getBottom() - 20.0f,
                                                  static_cast<float>(textW), 16.0f);
-        g.setColour(palette_.background.withAlpha(0.84f));
+        g.setColour(palette_.background.withAlpha(0.88f));
         g.fillRoundedRectangle(pill, 4.0f);
-        g.setColour(palette_.text);
+        if (isMissing_) {
+            g.setColour(palette_.danger.withAlpha(0.75f));
+            g.drawRoundedRectangle(pill, 4.0f, 1.0f);
+        }
+        g.setColour(isMissing_ ? palette_.danger : palette_.text);
         g.setFont(font);
-        g.drawText(overlayBadge_, pill.toNearestInt(), juce::Justification::centred, false);
+        g.drawText(overlayBadge_, pill.toNearestInt(), juce::Justification::centred, true);
     }
 
-    g.setColour(palette_.panelEdge);
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);
+    g.setColour(isMissing_ ? palette_.danger : palette_.panelEdge);
+    g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, isMissing_ ? 1.25f : 1.0f);
 }
 
 void WaveformView::mouseDown(const juce::MouseEvent& event) {
-    if (!trimEditable_)
+    if (!trimEditable_ || event.mods.isPopupMenu() || event.mods.isAltDown())
         return;
     const auto inner = getLocalBounds().toFloat().reduced(3.0f);
     const float sx = inner.getX() + trimStart_ * inner.getWidth();
@@ -555,7 +575,7 @@ void WaveformView::mouseUp(const juce::MouseEvent&) {
 }
 
 void WaveformView::mouseDoubleClick(const juce::MouseEvent& event) {
-    if (!trimEditable_)
+    if (!trimEditable_ || event.mods.isPopupMenu() || event.mods.isAltDown())
         return;
     const auto inner = getLocalBounds().toFloat().reduced(3.0f);
     const float sx = inner.getX() + trimStart_ * inner.getWidth();

@@ -14,7 +14,8 @@
 
 namespace openfruit::editor {
 
-class InspectorPanel final : public juce::Component {
+class InspectorPanel final : public juce::Component,
+                             public juce::FileDragAndDropTarget {
 public:
     static constexpr int kWidth = 312;
     enum class Tab { Track = 0, Step = 1 };
@@ -33,10 +34,18 @@ public:
 
     std::function<void(int trackIdx)> onStepTrack;
     std::function<void(int trackIdx)> onBrowseTrack;
+    std::function<void()> onSampleLoaded;
+    std::function<void(Tab tab)> onTabChanged;
     std::function<void(std::vector<plugin::StepChange>)> onStepsEdited;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
+
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
 
 private:
     void bindTrackControls();
@@ -62,9 +71,9 @@ private:
     juce::Component trackPage_;
     juce::Label trackIndexBadge_;
     juce::Label trackSampleLabel_;
-    juce::TextButton prevTrackBtn_ { "<" };
-    juce::TextButton nextTrackBtn_ { ">" };
-    juce::TextButton browseBtn_ { "Browse..." };
+    MenuTextButton prevTrackBtn_ { "<" };
+    MenuTextButton nextTrackBtn_ { ">" };
+    MenuTextButton browseBtn_ { "Browse..." };
     WaveformView trackWaveform_;
     juce::Label midiChLabel_;
     LockableComboBox midiChBox_;
@@ -80,7 +89,7 @@ private:
 
     juce::Component stepPage_;
     juce::Label stepHeaderLabel_;
-    juce::ToggleButton stepActiveBtn_ { "On" };
+    LockableToggleButton stepActiveBtn_ { "On" };
     WaveformView stepWaveform_;
     juce::Label velLabel_, probLabel_, pitchLabel_, timingLabel_;
     juce::Slider velSlider_, probSlider_, pitchSlider_, timingSlider_;
@@ -88,9 +97,10 @@ private:
     SegmentedControl ratchetsSeg_;
     juce::Label chokeLabel_;
     SegmentedControl chokeSeg_;
-    juce::ToggleButton reverseBtn_ { "Reverse" };
-    juce::TextButton resetStepBtn_ { "Reset step" };
+    LockableToggleButton reverseBtn_ { "Reverse" };
+    MenuTextButton resetStepBtn_ { "Reset step" };
 
+    bool fileDragHover_ = false;
     bool suppressStepCallbacks_ = false;
     bool stepGestureOpen_ = false;
     engine::StepData stepBefore_ {};

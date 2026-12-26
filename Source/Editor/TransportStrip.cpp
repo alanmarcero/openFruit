@@ -6,7 +6,7 @@
 
 namespace openfruit::editor {
 
-PlayButton::PlayButton() : juce::Button("Play"), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
+PlayButton::PlayButton() : PopupButton("Play"), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
     setTitle("Play");
     setTooltip("Start or pause the sequencer; play arms host transport sync");
     setClickingTogglesState(false);

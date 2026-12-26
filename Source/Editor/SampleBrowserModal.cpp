@@ -63,10 +63,8 @@ SampleBrowserModal::SampleBrowserModal(int targetTrackIdx, OpenFruitAudioProcess
                     safeThis->setFolder(chosen);
                     return;
                 }
-                if (chosen.existsAsFile()) {
-                    safeThis->setFolder(chosen.getParentDirectory());
-                    safeThis->selectFileByPath(chosen.getFullPathName().toStdString());
-                }
+                if (chosen.existsAsFile() && engine::isSupportedAudioFile(chosen.getFullPathName().toStdString()))
+                    safeThis->revealChosenFile(chosen);
             });
     };
     addAndMakeVisible(browseFolderBtn_);
@@ -83,7 +81,7 @@ SampleBrowserModal::SampleBrowserModal(int targetTrackIdx, OpenFruitAudioProcess
 
     searchBox_.setFont(fonts_->body(13.0f));
     searchBox_.setJustification(juce::Justification::centredLeft);
-    searchBox_.setIndents(8, 0);
+    searchBox_.setBorder(juce::BorderSize<int>(1, 8, 1, 6));
     searchBox_.setTextToShowWhenEmpty("Search samples...", palette_.textDim);
     searchBox_.setTitle("Search samples");
     searchBox_.setTooltip("Filter samples by name");
@@ -93,6 +91,8 @@ SampleBrowserModal::SampleBrowserModal(int targetTrackIdx, OpenFruitAudioProcess
             commitSelection();
     };
     searchBox_.onEscapeKey = [this] {
+        if (clearSearchIfNotEmpty())
+            return;
         processor_.engine().clearAuditionSample(targetTrackIdx_);
         if (onClose)
             onClose();
@@ -476,7 +476,9 @@ void SampleBrowserModal::selectedRowsChanged(int lastRowSelected) {
         processor_.engine().triggerTrack(targetTrackIdx_, 0.9f, 0);
 }
 
-void SampleBrowserModal::cellDoubleClicked(int rowNumber, int, const juce::MouseEvent&) {
+void SampleBrowserModal::cellDoubleClicked(int rowNumber, int, const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown())
+        return;
     if (rowNumber >= 0 && rowNumber < static_cast<int>(files_.size())) {
         table_.selectRow(rowNumber);
         commitSelection();
@@ -523,18 +525,36 @@ bool SampleBrowserModal::isInterestedInFileDrag(const juce::StringArray& files) 
     });
 }
 
+bool SampleBrowserModal::clearSearchIfNotEmpty() {
+    if (searchBox_.getText().isEmpty())
+        return false;
+    searchBox_.clear();
+    applyFilter();
+    return true;
+}
+
+void SampleBrowserModal::revealChosenFile(const juce::File& file) {
+    if (searchBox_.getText().isNotEmpty())
+        searchBox_.setText({}, juce::dontSendNotification);
+    if (toneBox_.getSelectedId() != 1)
+        toneBox_.setSelectedId(1, juce::dontSendNotification);
+    setFolder(file.getParentDirectory());
+    selectFileByPath(file.getFullPathName().toStdString());
+}
+
 void SampleBrowserModal::filesDropped(const juce::StringArray& files, int, int) {
-    if (files.isEmpty())
-        return;
-    const juce::File first(files[0]);
-    if (first.isDirectory()) {
-        setFolder(first);
+    const auto dirIt = std::ranges::find_if(files, [](const juce::String& path) {
+        return juce::File(path).isDirectory();
+    });
+    if (dirIt != files.end()) {
+        setFolder(juce::File(*dirIt));
         return;
     }
-    if (first.existsAsFile()) {
-        setFolder(first.getParentDirectory());
-        selectFileByPath(first.getFullPathName().toStdString());
-    }
+    const auto audioIt = std::ranges::find_if(files, [](const juce::String& path) {
+        return juce::File(path).existsAsFile() && engine::isSupportedAudioFile(path.toStdString());
+    });
+    if (audioIt != files.end())
+        revealChosenFile(juce::File(*audioIt));
 }
 
 void SampleBrowserModal::selectFileByPath(const std::string& fullPath) {
@@ -599,11 +619,15 @@ void SampleBrowserModal::resized() {
 
     area.removeFromTop(6);
     auto tools = area.removeFromTop(30);
-    sortBox_.setBounds(tools.removeFromRight(216));
+    const int toolsW = tools.getWidth();
+    const int sortW = juce::jlimit(164, 216, toolsW * 28 / 100);
+    const int toneW = juce::jlimit(92, 110, toolsW * 15 / 100);
+    const int searchW = juce::jlimit(148, 196, toolsW * 25 / 100);
+    sortBox_.setBounds(tools.removeFromRight(sortW));
     tools.removeFromRight(8);
-    toneBox_.setBounds(tools.removeFromRight(110));
+    toneBox_.setBounds(tools.removeFromRight(toneW));
     tools.removeFromRight(8);
-    searchBox_.setBounds(tools.removeFromRight(196));
+    searchBox_.setBounds(tools.removeFromRight(searchW));
     tools.removeFromRight(8);
     folderChip_.setBounds(tools);
 
@@ -632,6 +656,8 @@ void SampleBrowserModal::resized() {
 
 bool SampleBrowserModal::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        if (clearSearchIfNotEmpty())
+            return true;
         processor_.engine().clearAuditionSample(targetTrackIdx_);
         if (onClose)
             onClose();

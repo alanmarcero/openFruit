@@ -9,7 +9,7 @@
 namespace openfruit::editor {
 
 SamplePadButton::SamplePadButton(int trackIdx)
-    : juce::Button("Track " + juce::String(trackIdx + 1) + " sample"),
+    : PopupButton("Track " + juce::String(trackIdx + 1) + " sample"),
       trackIdx_(trackIdx),
       palette_(getPalette(engine::Theme::CyberpunkNeon)) {
     setTitle("Track " + juce::String(trackIdx + 1) + " sample");
@@ -23,11 +23,12 @@ void SamplePadButton::setPalette(const Palette& palette) {
 }
 
 void SamplePadButton::setSample(engine::SamplePtr sample, const juce::String& fallbackName) {
-    if (sample_ == sample && getButtonText() == fallbackName && sample != nullptr)
+    if (sample_ == sample && (sample != nullptr || getButtonText() == fallbackName))
         return;
 
     sample_ = std::move(sample);
     thumbPath_.clear();
+    isMissing_ = false;
 
     if (sample_ == nullptr) {
         setButtonText(fallbackName);
@@ -41,6 +42,15 @@ void SamplePadButton::setSample(engine::SamplePtr sample, const juce::String& fa
     if (!sample_->name.empty())
         displayName = sample_->name;
     setButtonText(displayName);
+
+    if (!sample_->isLoaded) {
+        isMissing_ = true;
+        noteBadge_ = "MISSING";
+        setTooltip(displayName + " — sample file could not be loaded. Drop an audio file or double-click to browse.");
+        repaint();
+        return;
+    }
+
     noteBadge_ = sample_->tone.noteName;
     if (!sample_->tone.hasClearTone)
         noteBadge_ = "~" + noteBadge_;
@@ -105,28 +115,32 @@ void SamplePadButton::paintButton(juce::Graphics& g, bool hover, bool down) {
     }
 
     const bool hot = hover || hasKeyboardFocus(false);
-    g.setColour(hot ? palette_.accentSecondary : palette_.panelEdge);
-    g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
+    const auto borderColour = isMissing_ ? palette_.danger : (hot ? palette_.accentSecondary : palette_.panelEdge);
+    g.setColour(borderColour);
+    g.drawRoundedRectangle(bounds, 5.0f, isMissing_ ? 1.25f : 1.0f);
 
     auto inner = getLocalBounds().reduced(6, 2);
     if (noteBadge_.isNotEmpty()) {
         const auto badgeFont = fonts_->mono(9.5f);
-        const int badgeW = juce::jlimit(24, 34, juce::roundToInt(juce::TextLayout::getStringWidth(badgeFont, noteBadge_)) + 8);
+        const int maxBadgeW = isMissing_ ? 52 : 34;
+        const int badgeW = juce::jlimit(24, maxBadgeW, juce::roundToInt(juce::TextLayout::getStringWidth(badgeFont, noteBadge_)) + 8);
         const auto badge = inner.removeFromRight(badgeW).withSizeKeepingCentre(badgeW, 16).toFloat();
-        g.setColour(palette_.panel);
+        g.setColour(isMissing_ ? palette_.danger.withAlpha(0.18f) : palette_.panel);
         g.fillRoundedRectangle(badge, 3.0f);
-        g.setColour(palette_.accentSecondary);
+        g.setColour(isMissing_ ? palette_.danger : palette_.accentSecondary);
         g.setFont(badgeFont);
         g.drawText(noteBadge_, badge.toNearestInt(), juce::Justification::centred, false);
         inner.removeFromRight(4);
     }
 
-    g.setColour(palette_.text);
+    g.setColour(isMissing_ ? palette_.danger : palette_.text);
     g.setFont(fonts_->label(13.0f));
     g.drawText(getButtonText(), inner, juce::Justification::centredLeft, true);
 }
 
-void SamplePadButton::mouseDoubleClick(const juce::MouseEvent&) {
+void SamplePadButton::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown())
+        return;
     if (onDoubleClick)
         onDoubleClick();
 }
@@ -213,19 +227,22 @@ TrackRow::TrackRow(int trackIdx, OpenFruitAudioProcessor& processor, ParamRegist
     for (int s = 0; s < engine::kStepsPerPage; ++s) {
         auto pad = std::make_unique<StepPad>(trackIdx_, s);
         pad->onToggle = [this, s](bool active) {
-            auto step = processor_.engine().step(trackIdx_, shownPage_, s);
+            const auto page = editOpen_ ? editPage_ : shownPage_;
+            auto step = processor_.engine().step(trackIdx_, page, s);
             step.active = active;
-            processor_.engine().setStep(trackIdx_, shownPage_, s, step);
+            processor_.engine().setStep(trackIdx_, page, s, step);
         };
         pad->onTuneChange = [this, s](int tune) {
-            auto step = processor_.engine().step(trackIdx_, shownPage_, s);
+            const auto page = editOpen_ ? editPage_ : shownPage_;
+            auto step = processor_.engine().step(trackIdx_, page, s);
             step.semitoneOffset = tune;
-            processor_.engine().setStep(trackIdx_, shownPage_, s, step);
+            processor_.engine().setStep(trackIdx_, page, s, step);
         };
         pad->onVelocityChange = [this, s](float velocity) {
-            auto step = processor_.engine().step(trackIdx_, shownPage_, s);
+            const auto page = editOpen_ ? editPage_ : shownPage_;
+            auto step = processor_.engine().step(trackIdx_, page, s);
             step.velocity = velocity;
-            processor_.engine().setStep(trackIdx_, shownPage_, s, step);
+            processor_.engine().setStep(trackIdx_, page, s, step);
         };
         pad->onPaint = [this](int rowX, bool active) { paintRowSteps(rowX, active); };
         pad->onEditBegan = [this, s] {
@@ -411,8 +428,8 @@ void TrackRow::paintOverChildren(juce::Graphics& g) {
 }
 
 void TrackRow::mouseDown(const juce::MouseEvent& event) {
-    if (event.x < 34 && event.mods.isPopupMenu()) {
-        if (onRowMenu)
+    if (event.mods.isPopupMenu() || event.mods.isAltDown()) {
+        if (event.x < 34 && onRowMenu)
             onRowMenu(*this, shownPage_, trackIdx_);
         return;
     }

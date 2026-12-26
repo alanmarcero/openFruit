@@ -14,10 +14,17 @@ PresetBrowser::PresetBrowser(PresetLibrary& library)
         juce::Colour(0xff48f0c8)
     };
     search_.setTextToShowWhenEmpty("Search kits", colours_.textDim);
+    search_.setTitle("Search kits");
     search_.setTooltip("Filter factory and saved kits");
     search_.onTextChange = [this] { refreshList(); };
-    search_.onEscapeKey = [this] { if (onDismiss) onDismiss(); };
+    search_.onEscapeKey = [this] {
+        if (clearSearchIfNotEmpty())
+            return;
+        if (onDismiss)
+            onDismiss();
+    };
     name_.setTextToShowWhenEmpty("Kit name", colours_.textDim);
+    name_.setTitle("Kit name");
     name_.setTooltip("Name used when saving or renaming a kit");
     name_.onTextChange = [this] { timerCallback(); };
     name_.onEscapeKey = [this] { if (onDismiss) onDismiss(); };
@@ -112,7 +119,16 @@ void PresetBrowser::setColours(SuiteColours colours) {
     colours_ = colours;
     search_.setTextToShowWhenEmpty("Search kits", colours_.textDim);
     name_.setTextToShowWhenEmpty("Kit name", colours_.textDim);
+    status_.setColour(juce::Label::textColourId, colours_.text);
     repaint();
+}
+
+bool PresetBrowser::clearSearchIfNotEmpty() {
+    if (search_.getText().isEmpty())
+        return false;
+    search_.clear();
+    refreshList();
+    return true;
 }
 
 void PresetBrowser::refreshList() {
@@ -150,7 +166,10 @@ void PresetBrowser::visibilityChanged() {
 
 bool PresetBrowser::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
-        if (onDismiss) onDismiss();
+        if (clearSearchIfNotEmpty())
+            return true;
+        if (onDismiss)
+            onDismiss();
         return true;
     }
     return false;
@@ -213,6 +232,8 @@ void PresetBrowser::paintListBoxItem(int row, juce::Graphics& g, int width, int 
 }
 
 void PresetBrowser::listBoxItemClicked(int row, const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown())
+        return;
     if (row < 0 || row >= static_cast<int>(entries_.size()))
         return;
     auto entry = entries_[static_cast<size_t>(row)];
@@ -225,6 +246,8 @@ void PresetBrowser::listBoxItemClicked(int row, const juce::MouseEvent& event) {
 }
 
 void PresetBrowser::listBoxItemDoubleClicked(int row, const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown())
+        return;
     if (row >= 0 && row < static_cast<int>(entries_.size()) && event.x >= 26)
         apply(entries_[static_cast<size_t>(row)]);
 }

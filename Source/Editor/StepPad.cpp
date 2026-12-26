@@ -29,6 +29,10 @@ StepPad::StepPad(int trackIdx, int stepIdx)
     setTitle(name);
 }
 
+StepPad::~StepPad() {
+    stopTimer();
+}
+
 void StepPad::setPalette(const Palette& palette) {
     palette_ = palette;
     repaint();
@@ -278,26 +282,32 @@ void StepPad::paint(juce::Graphics& g) {
 }
 
 void StepPad::mouseDown(const juce::MouseEvent& event) {
+    const bool contextGesture = event.mods.isPopupMenu() || event.mods.isAltDown();
+    if (!contextGesture && !event.mods.isLeftButtonDown())
+        return;
+
     if (onEditBegan)
         onEditBegan();
-    if (event.mods.isRightButtonDown()) {
+    if (contextGesture) {
         dragStartPos_ = event.getPosition();
         dragStartTune_ = data_.semitoneOffset;
         tuneDragged_ = false;
         tuneGesture_ = true;
+        leftGesture_ = false;
         return;
     }
 
     dragStartPos_ = event.getPosition();
     dragStartVelocity_ = data_.velocity;
     tuneGesture_ = false;
+    leftGesture_ = true;
     wasActive_ = data_.active;
     velocityDragged_ = false;
     painting_ = false;
 }
 
 void StepPad::mouseDrag(const juce::MouseEvent& event) {
-    if (event.mods.isRightButtonDown()) {
+    if (tuneGesture_) {
         const int deltaY = dragStartPos_.y - event.y;
         if (std::abs(deltaY) >= 4)
             tuneDragged_ = true;
@@ -311,8 +321,10 @@ void StepPad::mouseDrag(const juce::MouseEvent& event) {
         return;
     }
 
-    if (event.mods.isLeftButtonDown() && !velocityDragged_
-        && (painting_ || event.x < 0 || event.x >= getWidth())) {
+    if (!leftGesture_)
+        return;
+
+    if (!velocityDragged_ && (painting_ || event.x < 0 || event.x >= getWidth())) {
         if (!painting_)
             paintActive_ = !wasActive_;
         painting_ = true;
@@ -321,7 +333,7 @@ void StepPad::mouseDrag(const juce::MouseEvent& event) {
         return;
     }
 
-    if (event.mods.isLeftButtonDown() && std::abs(dragStartPos_.y - event.y) >= 3) {
+    if (std::abs(dragStartPos_.y - event.y) >= 3) {
         velocityDragged_ = true;
         if (!data_.active) {
             data_.active = true;
@@ -353,6 +365,10 @@ void StepPad::mouseUp(const juce::MouseEvent& event) {
             onEditEnded();
         return;
     }
+
+    if (!leftGesture_)
+        return;
+    leftGesture_ = false;
 
     if (!velocityDragged_ && !painting_) {
         data_.active = !wasActive_;

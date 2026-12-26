@@ -11,7 +11,7 @@
 
 namespace openfruit::editor {
 
-class IconButton final : public juce::Button {
+class IconButton final : public PopupButton {
 public:
     enum class Icon { Undo, Redo, Folder };
 
@@ -24,7 +24,7 @@ private:
     Palette palette_;
 };
 
-class PresetButton final : public juce::Button {
+class PresetButton final : public PopupButton {
 public:
     PresetButton();
     void setPalette(const Palette& palette);
@@ -80,16 +80,16 @@ private:
     IconButton undoBtn_;
     IconButton redoBtn_;
     SegmentedControl abSeg_;
-    juce::TextButton copyAToB_ { "A>B" };
-    juce::TextButton copyBToA_ { "B>A" };
+    MenuTextButton copyAToB_ { "A>B" };
+    MenuTextButton copyBToA_ { "B>A" };
 
-    juce::TextButton prevPresetBtn_ { "<" };
+    MenuTextButton prevPresetBtn_ { "<" };
     PresetButton presetBtn_;
-    juce::TextButton nextPresetBtn_ { ">" };
+    MenuTextButton nextPresetBtn_ { ">" };
 
-    juce::TextButton libraryBtn_ { "Library" };
-    juce::TextButton setupBtn_ { "Setup" };
-    juce::TextButton panicBtn_ { "Panic" };
+    MenuTextButton libraryBtn_ { "Library" };
+    MenuTextButton setupBtn_ { "Setup" };
+    MenuTextButton panicBtn_ { "Panic" };
     LockableComboBox themeBox_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> themeAttachment_;
 };

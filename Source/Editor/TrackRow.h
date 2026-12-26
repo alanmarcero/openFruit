@@ -19,11 +19,13 @@ namespace openfruit::editor {
 inline constexpr int kTrackLaneWidth = 320;
 inline constexpr int kPadGroupGap = 4;
 
-class SamplePadButton final : public juce::Button {
+class SamplePadButton final : public PopupButton {
 public:
     explicit SamplePadButton(int trackIdx);
     void setPalette(const Palette& palette);
     void setSample(engine::SamplePtr sample, const juce::String& fallbackName);
+    [[nodiscard]] bool isMissing() const noexcept { return isMissing_; }
+    [[nodiscard]] const juce::String& noteBadge() const noexcept { return noteBadge_; }
     void paintButton(juce::Graphics& g, bool isMouseOverButton, bool isButtonDown) override;
     void mouseDoubleClick(const juce::MouseEvent& event) override;
 
@@ -36,6 +38,7 @@ private:
     engine::SamplePtr sample_;
     juce::Path thumbPath_;
     juce::String noteBadge_;
+    bool isMissing_ = false;
 };
 
 class TrackRow final : public juce::Component,

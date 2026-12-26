@@ -60,25 +60,31 @@ public:
     std::function<void()> onPopupMenu;
 
     void mouseDown(const juce::MouseEvent& event) override {
-        if ((event.mods.isPopupMenu() || event.mods.isAltDown()) && onPopupMenu) {
-            onPopupMenu();
+        popupClick_ = event.mods.isPopupMenu() || event.mods.isAltDown();
+        if (popupClick_) {
+            if (onPopupMenu)
+                onPopupMenu();
             return;
         }
         Base::mouseDown(event);
     }
 
     void mouseDrag(const juce::MouseEvent& event) override {
-        if (!(event.mods.isPopupMenu() || event.mods.isAltDown()) || !onPopupMenu)
-            Base::mouseDrag(event);
+        if (popupClick_ || event.mods.isPopupMenu() || event.mods.isAltDown())
+            return;
+        Base::mouseDrag(event);
     }
 
     void mouseDoubleClick(const juce::MouseEvent& event) override {
-        if (!(event.mods.isPopupMenu() || event.mods.isAltDown()) || !onPopupMenu)
-            Base::mouseDoubleClick(event);
+        if (event.mods.isPopupMenu() || event.mods.isAltDown())
+            return;
+        Base::mouseDoubleClick(event);
     }
 
     void mouseUp(const juce::MouseEvent& event) override {
-        if ((event.mods.isPopupMenu() || event.mods.isAltDown()) && onPopupMenu)
+        const bool blocked = popupClick_ || event.mods.isPopupMenu() || event.mods.isAltDown();
+        popupClick_ = false;
+        if (blocked)
             return;
         Base::mouseUp(event);
     }
@@ -95,8 +101,10 @@ private:
     };
 
     ChildPopupListener childListener_ { *this };
+    bool popupClick_ = false;
 };
 
+using PopupButton = PopupComponent<juce::Button>;
 using MenuTextButton = PopupComponent<juce::TextButton>;
 using LockableToggleButton = PopupComponent<juce::ToggleButton>;
 using LockableSlider = PopupComponent<juce::Slider>;
@@ -169,7 +177,10 @@ public:
 
     void setPalette(const Palette& palette);
     void setSample(engine::SamplePtr sample);
+    void setMissing(bool missing);
+    [[nodiscard]] bool isMissing() const noexcept { return isMissing_; }
     void setOverlayBadge(const juce::String& badge);
+    [[nodiscard]] const juce::String& overlayBadge() const noexcept { return overlayBadge_; }
     void setTrimEditable(bool editable);
     void setTrimRegion(float start, float end, bool reversed);
 
@@ -194,6 +205,7 @@ private:
     engine::SamplePtr sample_;
     juce::Path waveformPath_;
     juce::String overlayBadge_;
+    bool isMissing_ = false;
     bool trimEditable_ = false;
     float trimStart_ = 0.0f;
     float trimEnd_ = 1.0f;

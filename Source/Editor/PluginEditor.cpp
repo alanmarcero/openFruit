@@ -108,6 +108,10 @@ OpenFruitAudioProcessorEditor::OpenFruitAudioProcessorEditor(OpenFruitAudioProce
 
     inspectorPanel_.onStepTrack = [this](int trackIdx) { selectTrack(trackIdx); };
     inspectorPanel_.onBrowseTrack = [this](int trackIdx) { channelRack_.openSampleBrowser(trackIdx); };
+    inspectorPanel_.onSampleLoaded = channelRack_.onSampleLoaded;
+    inspectorPanel_.onTabChanged = [this](InspectorPanel::Tab tab) {
+        channelRack_.setSelectedStep(selectedTrack_, tab == InspectorPanel::Tab::Step ? selectedStep_ : -1);
+    };
     inspectorPanel_.onStepsEdited = [this](std::vector<plugin::StepChange> changes) {
         processor_.performEdit(new plugin::StepEditAction(processor_.engine(), std::move(changes)));
         channelRack_.updateFromEngine();
@@ -166,6 +170,7 @@ void OpenFruitAudioProcessorEditor::applyTheme(engine::Theme theme) {
     currentTheme_ = theme;
     const auto palette = getPalette(theme);
     lookAndFeel_.setPalette(palette);
+    sendLookAndFeelChange();
 
     utilityBar_.setPalette(palette);
     transportStrip_.setPalette(palette);
@@ -365,26 +370,33 @@ void OpenFruitAudioProcessorEditor::togglePatchLibrary() {
         cb.onImportFiles = [this] {
             fileChooser_ = std::make_unique<juce::FileChooser>(
                 "Import openFruit Kits / Pack", juce::File(), "*.preset;*.xml;*.fxp;*.zip");
+            const juce::Component::SafePointer<OpenFruitAudioProcessorEditor> safeThis(this);
             fileChooser_->launchAsync(
                 juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                     | juce::FileBrowserComponent::canSelectMultipleItems,
-                [this](const juce::FileChooser& chooser) {
-                    for (const auto& file : chooser.getResults())
-                        processor_.importPatchFile(file);
-                    syncUiAfterStateChange();
-                    if (patchBrowser_ != nullptr)
-                        patchBrowser_->reload();
+                [safeThis](const juce::FileChooser& chooser) {
+                    if (safeThis == nullptr)
+                        return;
+                    std::ranges::for_each(chooser.getResults(), [safeThis](const juce::File& file) {
+                        safeThis->processor_.importPatchFile(file);
+                    });
+                    safeThis->syncUiAfterStateChange();
+                    if (safeThis->patchBrowser_ != nullptr)
+                        safeThis->patchBrowser_->reload();
                 });
         };
         cb.onExportZip = [this] {
             fileChooser_ = std::make_unique<juce::FileChooser>(
                 "Export openFruit Kit Pack (.zip)", juce::File(), "*.zip");
+            const juce::Component::SafePointer<OpenFruitAudioProcessorEditor> safeThis(this);
             fileChooser_->launchAsync(
                 juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& chooser) {
+                [safeThis](const juce::FileChooser& chooser) {
+                    if (safeThis == nullptr)
+                        return;
                     const auto dest = chooser.getResult();
                     if (dest != juce::File())
-                        processor_.exportPatchPackZip(dest);
+                        safeThis->processor_.exportPatchPackZip(dest);
                 });
         };
         cb.onCreateUserBank = [this](const juce::String& name) {
@@ -515,6 +527,13 @@ void OpenFruitAudioProcessorEditor::updateHoverInfo() {
 
 bool OpenFruitAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        if (auto* browser = channelRack_.activeBrowser(); browser != nullptr && browser->clearSearchIfNotEmpty())
+            return true;
+        if (presetBrowser_.isVisible() && presetBrowser_.clearSearchIfNotEmpty())
+            return true;
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible() && patchBrowser_->clearSearchIfNotEmpty())
+            return true;
+
         bool closed = false;
         if (presetBrowser_.isVisible()) {
             presetBrowser_.setVisible(false);

@@ -69,6 +69,17 @@ void FruitLookAndFeel::setPalette(const Palette& palette) {
     setColour(juce::TooltipWindow::textColourId, palette.text);
     setColour(juce::TooltipWindow::outlineColourId, palette.accentPrimary);
 
+    setColour(juce::AlertWindow::backgroundColourId, palette.panel);
+    setColour(juce::AlertWindow::textColourId, palette.text);
+    setColour(juce::AlertWindow::outlineColourId, palette.panelEdge);
+
+    setColour(juce::TabbedComponent::backgroundColourId, palette.background);
+    setColour(juce::TabbedComponent::outlineColourId, palette.panelEdge);
+    setColour(juce::TabbedButtonBar::tabOutlineColourId, palette.panelEdge);
+    setColour(juce::TabbedButtonBar::tabTextColourId, palette.textDim);
+    setColour(juce::TabbedButtonBar::frontOutlineColourId, palette.accentPrimary);
+    setColour(juce::TabbedButtonBar::frontTextColourId, palette.text);
+
     setColour(juce::ScrollBar::thumbColourId, palette.panelEdge.brighter(0.25f));
     setColour(juce::ScrollBar::trackColourId, palette.surfaceDark);
 }

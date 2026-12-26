@@ -7,7 +7,9 @@
 #include "SuiteToolbar.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <functional>
+#include <ranges>
 #include <vector>
 
 namespace suite
@@ -98,6 +100,8 @@ public:
         setDescription("Audio, Low-Latency, MIDI, MPE, Macros, Microtuning, Voice, Interface, Post-FX, and ROM Settings");
 
         closeBtn_.setButtonText("Close");
+        closeBtn_.setTitle("Close");
+        closeBtn_.setTooltip("Close Extended Settings");
         closeBtn_.onClick = [this]() {
             setVisible(false);
             if (cb_.onClose)
@@ -119,6 +123,11 @@ public:
     void setTheme(const ToolbarTheme &t)
     {
         theme_ = t;
+        tabs_.setColour(juce::TabbedComponent::backgroundColourId, t.bg);
+        tabs_.setColour(juce::TabbedComponent::outlineColourId, t.border);
+        std::ranges::for_each(std::views::iota(0, tabs_.getNumTabs()), [&](int idx) {
+            tabs_.setTabBackgroundColour(idx, t.surface);
+        });
         repaint();
     }
 
@@ -142,6 +151,104 @@ public:
     }
 
 private:
+    template <typename Base>
+    class PopupGuardControl final : public Base
+    {
+    public:
+        using Base::Base;
+
+        void mouseDown(const juce::MouseEvent &e) override
+        {
+            popupClick_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+            if (popupClick_)
+                return;
+            Base::mouseDown(e);
+        }
+
+        void mouseDrag(const juce::MouseEvent &e) override
+        {
+            if (popupClick_ || e.mods.isPopupMenu() || e.mods.isAltDown())
+                return;
+            Base::mouseDrag(e);
+        }
+
+        void mouseUp(const juce::MouseEvent &e) override
+        {
+            const bool blocked = popupClick_ || e.mods.isPopupMenu() || e.mods.isAltDown();
+            popupClick_ = false;
+            if (blocked)
+                return;
+            Base::mouseUp(e);
+        }
+
+        void mouseDoubleClick(const juce::MouseEvent &e) override
+        {
+            if (e.mods.isPopupMenu() || e.mods.isAltDown())
+                return;
+            Base::mouseDoubleClick(e);
+        }
+
+    private:
+        bool popupClick_ = false;
+    };
+
+    using GuardedTextButton = PopupGuardControl<juce::TextButton>;
+    using GuardedToggleButton = PopupGuardControl<juce::ToggleButton>;
+
+    class GuardedTabBarButton final : public juce::TabBarButton
+    {
+    public:
+        GuardedTabBarButton(const juce::String &name, juce::TabbedButtonBar &bar)
+            : juce::TabBarButton(name, bar)
+        {
+            setTitle(name);
+            setTooltip(name + " settings tab");
+        }
+
+        void mouseDown(const juce::MouseEvent &e) override
+        {
+            popupClick_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+            if (popupClick_)
+                return;
+            juce::TabBarButton::mouseDown(e);
+        }
+
+        void mouseDrag(const juce::MouseEvent &e) override
+        {
+            if (popupClick_ || e.mods.isPopupMenu() || e.mods.isAltDown())
+                return;
+            juce::TabBarButton::mouseDrag(e);
+        }
+
+        void mouseUp(const juce::MouseEvent &e) override
+        {
+            const bool blocked = popupClick_ || e.mods.isPopupMenu() || e.mods.isAltDown();
+            popupClick_ = false;
+            if (blocked)
+                return;
+            juce::TabBarButton::mouseUp(e);
+        }
+
+    private:
+        bool popupClick_ = false;
+    };
+
+    class GuardedTabbedComponent final : public juce::TabbedComponent
+    {
+    public:
+        using juce::TabbedComponent::TabbedComponent;
+
+        juce::TabBarButton *createTabButton(const juce::String &tabName, int) override
+        {
+            return new GuardedTabBarButton(tabName, getTabbedButtonBar());
+        }
+    };
+
+    static juce::String cleanControlTitle(const juce::String &labelText)
+    {
+        return labelText.trimCharactersAtEnd(":").trim();
+    }
+
     void emitChange()
     {
         if (cb_.onSettingsChanged)
@@ -154,7 +261,9 @@ private:
         int y = 10;
 
         auto addToggle = [&](const juce::String &label, bool val, std::function<void(bool)> fn) {
-            auto *tb = new juce::ToggleButton(label);
+            auto *tb = new GuardedToggleButton(label);
+            tb->setTitle(cleanControlTitle(label));
+            tb->setTooltip(cleanControlTitle(label));
             tb->setToggleState(val, juce::dontSendNotification);
             tb->onClick = [tb, cbFn = std::move(fn)]() { cbFn(tb->getToggleState()); };
             tb->setBounds(12, y, 280, 22);
@@ -167,6 +276,8 @@ private:
             lbl->setBounds(12, y, 160, 22);
             page->addAndMakeVisible(lbl);
             auto *cb = new juce::ComboBox();
+            cb->setTitle(cleanControlTitle(label));
+            cb->setTooltip(cleanControlTitle(label));
             for (int i = 0; i < items.size(); ++i)
                 cb->addItem(items[i], i + 1);
             cb->setSelectedId(curIdx + 1, juce::dontSendNotification);
@@ -225,7 +336,9 @@ private:
 
             static constexpr int kBufs[5] = {32, 64, 128, 256, 512};
             for (int i = 0; i < 5; ++i) {
-                auto *b = new juce::TextButton(juce::String(kBufs[i]));
+                auto *b = new GuardedTextButton(juce::String(kBufs[i]));
+                b->setTitle("Buffer " + juce::String(kBufs[i]) + " samples");
+                b->setTooltip("Set standalone audio buffer size to " + juce::String(kBufs[i]) + " samples");
                 b->setBounds(rightX + i * 50, 34, 46, 22);
                 b->onClick = [sz = kBufs[i], hdr]() {
                     const auto err = StandaloneAudioBridge::instance().setBufferSizeSafe(sz);
@@ -238,18 +351,24 @@ private:
                 page->addAndMakeVisible(b);
             }
 
-            auto *testBtn = new juce::TextButton("Test Output");
+            auto *testBtn = new GuardedTextButton("Test Output");
+            testBtn->setTitle("Test Output");
+            testBtn->setTooltip("Play a short test tone through the current output device");
             testBtn->setBounds(rightX + 256, 34, 96, 22);
             testBtn->onClick = []() { StandaloneAudioBridge::instance().triggerTestOutput(); };
             page->addAndMakeVisible(testBtn);
 
-            auto *asioBtn = new juce::TextButton("Open ASIO Panel");
+            auto *asioBtn = new GuardedTextButton("Open ASIO Panel");
+            asioBtn->setTitle("Open ASIO Panel");
+            asioBtn->setTooltip("Open the hardware driver control panel");
             asioBtn->setBounds(rightX, 62, 130, 22);
             asioBtn->setEnabled(bridge.hasAsioControlPanel());
             asioBtn->onClick = []() { StandaloneAudioBridge::instance().openAsioControlPanel(); };
             page->addAndMakeVisible(asioBtn);
 
-            auto *metroBtn = new juce::ToggleButton("Metronome");
+            auto *metroBtn = new GuardedToggleButton("Metronome");
+            metroBtn->setTitle("Metronome");
+            metroBtn->setTooltip("Enable standalone click metronome");
             metroBtn->setToggleState(bridge.isMetronomeEnabled(), juce::dontSendNotification);
             metroBtn->setBounds(rightX + 138, 62, 95, 22);
             metroBtn->onClick = [metroBtn]() {
@@ -257,7 +376,9 @@ private:
             };
             page->addAndMakeVisible(metroBtn);
 
-            auto *recBtn = new juce::TextButton(bridge.isRecordingWav() ? "Stop WAV Rec" : "Rec WAV");
+            auto *recBtn = new GuardedTextButton(bridge.isRecordingWav() ? "Stop WAV Rec" : "Rec WAV");
+            recBtn->setTitle("Record WAV");
+            recBtn->setTooltip("Record standalone audio output to a WAV file");
             recBtn->setBounds(rightX + 238, 62, 114, 22);
             recBtn->onClick = [recBtn, pname = pluginName_]() {
                 auto &br = StandaloneAudioBridge::instance();
@@ -296,7 +417,9 @@ private:
         auto *page = new juce::Component();
         int y = 10;
 
-        auto *pcIgn = new juce::ToggleButton("Ignore Incoming MIDI Program Changes");
+        auto *pcIgn = new GuardedToggleButton("Ignore Incoming MIDI Program Changes");
+        pcIgn->setTitle("Ignore Incoming MIDI Program Changes");
+        pcIgn->setTooltip("Ignore incoming MIDI Program Change messages");
         pcIgn->setToggleState(settings_.rt.ignoreProgramChange, juce::dontSendNotification);
         pcIgn->setBounds(12, y, 300, 22);
         pcIgn->onClick = [this, pcIgn]() { settings_.rt.ignoreProgramChange = pcIgn->getToggleState(); emitChange(); };
@@ -307,6 +430,8 @@ private:
         chLbl->setBounds(12, y, 140, 22);
         page->addAndMakeVisible(chLbl);
         auto *chBox = new juce::ComboBox();
+        chBox->setTitle("MIDI Input Channel");
+        chBox->setTooltip("Filter incoming MIDI messages by channel");
         chBox->addItem("Omni (All 1-16)", 1);
         for (int ch = 1; ch <= 16; ++ch)
             chBox->addItem("Channel " + juce::String(ch), ch + 1);
@@ -321,6 +446,8 @@ private:
             l->setBounds(12, y, 140, 22);
             page->addAndMakeVisible(l);
             auto *s = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            s->setTitle(cleanControlTitle(lblTxt));
+            s->setTooltip(cleanControlTitle(lblTxt));
             s->setRange(lo, hi, step);
             s->setValue(val, juce::dontSendNotification);
             s->setBounds(156, y, 180, 22);
@@ -338,7 +465,9 @@ private:
         addSlider("Pitch Bend Override:", 0.0, 48.0, 1.0, settings_.rt.pitchBendRangeOverride,
                   [this](double v) { settings_.rt.pitchBendRangeOverride = static_cast<int>(v); emitChange(); });
 
-        auto *susInv = new juce::ToggleButton("Invert Sustain Pedal Polarity (CC 64)");
+        auto *susInv = new GuardedToggleButton("Invert Sustain Pedal Polarity (CC 64)");
+        susInv->setTitle("Invert Sustain Pedal Polarity");
+        susInv->setTooltip("Invert CC 64 sustain pedal polarity");
         susInv->setToggleState(settings_.rt.sustainInverted, juce::dontSendNotification);
         susInv->setBounds(12, y, 280, 22);
         susInv->onClick = [this, susInv]() { settings_.rt.sustainInverted = susInv->getToggleState(); emitChange(); };
@@ -346,7 +475,9 @@ private:
         y += 26;
 
         if (caps_.showMpe) {
-            auto *mpeOn = new juce::ToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
+            auto *mpeOn = new GuardedToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
+            mpeOn->setTitle("Enable MPE");
+            mpeOn->setTooltip("Enable MPE per-note pitch bend, slide, and pressure");
             mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
             mpeOn->setBounds(12, y, 330, 22);
             mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
@@ -354,36 +485,46 @@ private:
             y += 28;
         }
 
-        auto *saveProf = new juce::TextButton("Save CC Profile");
+        auto *saveProf = new GuardedTextButton("Save CC Profile");
+        saveProf->setTitle("Save CC Profile");
+        saveProf->setTooltip("Save MIDI CC controller mappings to disk");
         saveProf->setBounds(12, y, 120, 24);
         saveProf->onClick = [this]() {
             if (!cb_.onSaveCcProfile)
                 return;
             fileChooser_ = std::make_unique<juce::FileChooser>("Save CC Controller Profile",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
+            const juce::Component::SafePointer<ExtendedSettingsDialog> safeThis(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
+                [safeThis](const juce::FileChooser &fc) {
+                    if (safeThis == nullptr)
+                        return;
                     const auto f = fc.getResult();
-                    if (f != juce::File() && cb_.onSaveCcProfile)
-                        cb_.onSaveCcProfile(f);
+                    if (f != juce::File() && safeThis->cb_.onSaveCcProfile)
+                        safeThis->cb_.onSaveCcProfile(f);
                 });
         };
         page->addAndMakeVisible(saveProf);
         // Hide a button that has no callback: it would do nothing.
         saveProf->setVisible(static_cast<bool>(cb_.onSaveCcProfile));
 
-        auto *loadProf = new juce::TextButton("Load CC Profile");
+        auto *loadProf = new GuardedTextButton("Load CC Profile");
+        loadProf->setTitle("Load CC Profile");
+        loadProf->setTooltip("Load MIDI CC controller mappings from disk");
         loadProf->setBounds(140, y, 120, 24);
         loadProf->onClick = [this]() {
             if (!cb_.onLoadCcProfile)
                 return;
             fileChooser_ = std::make_unique<juce::FileChooser>("Load CC Controller Profile",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
+            const juce::Component::SafePointer<ExtendedSettingsDialog> safeThis(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
+                [safeThis](const juce::FileChooser &fc) {
+                    if (safeThis == nullptr)
+                        return;
                     const auto f = fc.getResult();
-                    if (f.existsAsFile() && cb_.onLoadCcProfile)
-                        cb_.onLoadCcProfile(f);
+                    if (f.existsAsFile() && safeThis->cb_.onLoadCcProfile)
+                        safeThis->cb_.onLoadCcProfile(f);
                 });
         };
         page->addAndMakeVisible(loadProf);
@@ -396,10 +537,13 @@ private:
             mHdr->setBounds(rx, 8, 220, 22);
             page->addAndMakeVisible(mHdr);
             for (int i = 0; i < ExtendedSettings::kNumMacros; ++i) {
-                auto *ml = new juce::Label({}, settings_.macros[static_cast<size_t>(i)].name);
+                const auto macroName = settings_.macros[static_cast<size_t>(i)].name;
+                auto *ml = new juce::Label({}, macroName);
                 ml->setBounds(rx, 34 + i * 26, 86, 22);
                 page->addAndMakeVisible(ml);
                 auto *ms = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+                ms->setTitle(macroName);
+                ms->setTooltip("Adjust " + macroName);
                 ms->setRange(0.0, 1.0, 0.01);
                 ms->setValue(settings_.macros[static_cast<size_t>(i)].value, juce::dontSendNotification);
                 ms->setBounds(rx + 90, 34 + i * 26, 200, 22);
@@ -433,6 +577,8 @@ private:
             l->setBounds(12, y, 160, 22);
             page->addAndMakeVisible(l);
             auto *s = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            s->setTitle(cleanControlTitle(lblTxt));
+            s->setTooltip(cleanControlTitle(lblTxt));
             s->setRange(lo, hi, step);
             s->setValue(val, juce::dontSendNotification);
             s->setBounds(176, y, 200, 22);
@@ -463,6 +609,8 @@ private:
             l->setBounds(12, y, 160, 22);
             page->addAndMakeVisible(l);
             auto *cb = new juce::ComboBox();
+            cb->setTitle(cleanControlTitle(lblTxt));
+            cb->setTooltip(cleanControlTitle(lblTxt));
             for (int i = 0; i < items.size(); ++i)
                 cb->addItem(items[i], i + 1);
             cb->setSelectedId(curIdx + 1, juce::dontSendNotification);
@@ -483,7 +631,9 @@ private:
                  settings_.rt.scaleLockType, [this](int idx) { settings_.rt.scaleLockType = idx; emitChange(); });
 
         if (caps_.showAuthenticDac) {
-            auto *dacBtn = new juce::ToggleButton("Authentic Hardware DAC Character");
+            auto *dacBtn = new GuardedToggleButton("Authentic Hardware DAC Character");
+            dacBtn->setTitle("Authentic Hardware DAC Character");
+            dacBtn->setTooltip("Enable hardware DAC character emulation");
             dacBtn->setToggleState(settings_.rt.authenticDac, juce::dontSendNotification);
             dacBtn->setBounds(12, y, 260, 22);
             dacBtn->onClick = [this, dacBtn]() { settings_.rt.authenticDac = dacBtn->getToggleState(); emitChange(); };
@@ -502,14 +652,19 @@ private:
         auto addTuneBtn = [&](int by, const juce::String &txt, const juce::String &ext, std::function<void(const juce::File &)> fn) {
             if (!fn)
                 return;
-            auto *b = new juce::TextButton(txt);
+            auto *b = new GuardedTextButton(txt);
+            b->setTitle(txt);
+            b->setTooltip(txt);
             b->setBounds(rx, by, 180, 24);
             b->onClick = [this, ext, cbFn = std::move(fn)]() {
                 if (!cbFn) return;
                 fileChooser_ = std::make_unique<juce::FileChooser>("Select Tuning File",
                     juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), ext);
+                const juce::Component::SafePointer<ExtendedSettingsDialog> safeThis(this);
                 fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                    [cbFn](const juce::FileChooser &fc) {
+                    [safeThis, cbFn](const juce::FileChooser &fc) {
+                        if (safeThis == nullptr)
+                            return;
                         const auto f = fc.getResult();
                         if (f.existsAsFile())
                             cbFn(f);
@@ -521,7 +676,9 @@ private:
         addTuneBtn(86, "Load Keyboard Map (.kbm)...", "*.kbm", cb_.onLoadKbm);
         addTuneBtn(116, "Load AnaMark (.tun)...", "*.tun", cb_.onLoadTun);
 
-        auto *rstBtn = new juce::TextButton("Reset to 12-TET");
+        auto *rstBtn = new GuardedTextButton("Reset to 12-TET");
+        rstBtn->setTitle("Reset to 12-TET");
+        rstBtn->setTooltip("Reset tuning back to standard 12-tone equal temperament");
         rstBtn->setBounds(rx, 150, 180, 24);
         rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
         page->addAndMakeVisible(rstBtn);
@@ -536,7 +693,9 @@ private:
         int y = 10;
 
         auto addToggle = [&](const juce::String &txt, bool val, std::function<void(bool)> fn) {
-            auto *tb = new juce::ToggleButton(txt);
+            auto *tb = new GuardedToggleButton(txt);
+            tb->setTitle(cleanControlTitle(txt));
+            tb->setTooltip(cleanControlTitle(txt));
             tb->setToggleState(val, juce::dontSendNotification);
             tb->setBounds(12, y, 330, 22);
             tb->onClick = [tb, cbFn = std::move(fn)]() { cbFn(tb->getToggleState()); };
@@ -567,6 +726,8 @@ private:
         thLbl->setBounds(12, y, 140, 22);
         page->addAndMakeVisible(thLbl);
         auto *thBox = new juce::ComboBox();
+        thBox->setTitle("UI Chrome Theme");
+        thBox->setTooltip("Choose interface colour theme");
         thBox->addItem("Original", 1);
         thBox->addItem("Dark Graphite", 2);
         thBox->addItem("High Contrast", 3);
@@ -579,7 +740,9 @@ private:
         page->addAndMakeVisible(thBox);
         y += 32;
 
-        auto *saveDefBtn = new juce::TextButton("Save as Default Preferences");
+        auto *saveDefBtn = new GuardedTextButton("Save as Default Preferences");
+        saveDefBtn->setTitle("Save as Default Preferences");
+        saveDefBtn->setTooltip("Save current settings as default preferences for new instances");
         saveDefBtn->setBounds(12, y, 220, 26);
         saveDefBtn->onClick = [this]() { if (cb_.onSaveDefaults) cb_.onSaveDefaults(); };
         page->addAndMakeVisible(saveDefBtn);
@@ -601,17 +764,23 @@ private:
             romLbl->setBounds(rx, 36, 350, 140);
             page->addAndMakeVisible(romLbl);
 
-            auto *brBtn = new juce::TextButton("Load ROM...");
+            auto *brBtn = new GuardedTextButton("Load ROM...");
+            brBtn->setTitle("Load ROM");
+            brBtn->setTooltip("Select a hardware ROM image");
             brBtn->setBounds(rx, 184, 105, 24);
             brBtn->onClick = [this]() { if (hwInfo_.onBrowseRom) hwInfo_.onBrowseRom(); };
             page->addAndMakeVisible(brBtn);
 
-            auto *bkBtn = new juce::TextButton("Backup NVRAM");
+            auto *bkBtn = new GuardedTextButton("Backup NVRAM");
+            bkBtn->setTitle("Backup NVRAM");
+            bkBtn->setTooltip("Save NVRAM backup to disk");
             bkBtn->setBounds(rx + 112, 184, 112, 24);
             bkBtn->onClick = [this]() { if (hwInfo_.onBackupNvram) hwInfo_.onBackupNvram(); };
             page->addAndMakeVisible(bkBtn);
 
-            auto *rsBtn = new juce::TextButton("Restore NVRAM");
+            auto *rsBtn = new GuardedTextButton("Restore NVRAM");
+            rsBtn->setTitle("Restore NVRAM");
+            rsBtn->setTooltip("Restore NVRAM state from disk");
             rsBtn->setBounds(rx + 230, 184, 112, 24);
             rsBtn->onClick = [this]() { if (hwInfo_.onRestoreNvram) hwInfo_.onRestoreNvram(); };
             page->addAndMakeVisible(rsBtn);
@@ -624,7 +793,9 @@ private:
         auto *page = new juce::Component();
         int y = 10;
 
-        auto *en = new juce::ToggleButton("Enable Modern Post-FX Rack (Bypassed by default for dry vintage sound)");
+        auto *en = new GuardedToggleButton("Enable Modern Post-FX Rack (Bypassed by default for dry vintage sound)");
+        en->setTitle("Enable Modern Post-FX Rack");
+        en->setTooltip("Enable or bypass the post-processing effects rack");
         en->setToggleState(settings_.rt.postFx.enabled, juce::dontSendNotification);
         en->setBounds(12, y, 520, 22);
         en->onClick = [this, en]() { settings_.rt.postFx.enabled = en->getToggleState(); emitChange(); };
@@ -636,6 +807,8 @@ private:
             l->setBounds(x, rowY, 120, 22);
             page->addAndMakeVisible(l);
             auto *s = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+            s->setTitle(cleanControlTitle(lbl));
+            s->setTooltip(cleanControlTitle(lbl));
             s->setRange(lo, hi, 0.01);
             s->setValue(val, juce::dontSendNotification);
             s->setBounds(x + 124, rowY, 180, 22);
@@ -652,7 +825,9 @@ private:
         addFxSlider(12, y, "EQ Mid (dB):", -12.0, 12.0, settings_.rt.postFx.eqMidDb, [this](double v) { settings_.rt.postFx.eqMidDb = static_cast<float>(v); emitChange(); });
         y += 30;
 
-        auto *chOn = new juce::ToggleButton("Chorus / Ensemble");
+        auto *chOn = new GuardedToggleButton("Chorus / Ensemble");
+        chOn->setTitle("Chorus / Ensemble");
+        chOn->setTooltip("Enable stereo chorus / ensemble effect");
         chOn->setToggleState(settings_.rt.postFx.chorusOn, juce::dontSendNotification);
         chOn->setBounds(12, y, 160, 22);
         chOn->onClick = [this, chOn]() { settings_.rt.postFx.chorusOn = chOn->getToggleState(); emitChange(); };
@@ -660,7 +835,9 @@ private:
         addFxSlider(180, y, "Chorus Mix:", 0.0, 1.0, settings_.rt.postFx.chorusMix, [this](double v) { settings_.rt.postFx.chorusMix = static_cast<float>(v); emitChange(); });
         y += 28;
 
-        auto *dlOn = new juce::ToggleButton("Tempo Delay");
+        auto *dlOn = new GuardedToggleButton("Tempo Delay");
+        dlOn->setTitle("Tempo Delay");
+        dlOn->setTooltip("Enable tempo-synced delay effect");
         dlOn->setToggleState(settings_.rt.postFx.delayOn, juce::dontSendNotification);
         dlOn->setBounds(12, y, 160, 22);
         dlOn->onClick = [this, dlOn]() { settings_.rt.postFx.delayOn = dlOn->getToggleState(); emitChange(); };
@@ -670,7 +847,9 @@ private:
         addFxSlider(180, y, "Delay Feedback:", 0.0, 0.85, settings_.rt.postFx.delayFeedback, [this](double v) { settings_.rt.postFx.delayFeedback = static_cast<float>(v); emitChange(); });
         y += 28;
 
-        auto *rvOn = new juce::ToggleButton("Studio Reverb");
+        auto *rvOn = new GuardedToggleButton("Studio Reverb");
+        rvOn->setTitle("Studio Reverb");
+        rvOn->setTooltip("Enable studio reverb effect");
         rvOn->setToggleState(settings_.rt.postFx.reverbOn, juce::dontSendNotification);
         rvOn->setBounds(12, y, 160, 22);
         rvOn->onClick = [this, rvOn]() { settings_.rt.postFx.reverbOn = rvOn->getToggleState(); emitChange(); };
@@ -713,8 +892,8 @@ private:
     ExtendedSettingsCapabilities caps_;
     ToolbarTheme theme_;
 
-    juce::TextButton closeBtn_;
-    juce::TabbedComponent tabs_{juce::TabbedButtonBar::TabsAtTop};
+    GuardedTextButton closeBtn_;
+    GuardedTabbedComponent tabs_{juce::TabbedButtonBar::TabsAtTop};
     std::unique_ptr<juce::FileChooser> fileChooser_;
 };
 

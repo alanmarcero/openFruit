@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <vector>
 
@@ -470,8 +471,21 @@ public:
                 return;
             }
         }
-        for (int i = 0; i <= 20; ++i)
-            addValue(static_cast<float>(i) / 20.0f);
+        std::vector<float> presets;
+        presets.reserve(22);
+        std::ranges::for_each(std::views::iota(0, 21), [&](int i) {
+            presets.push_back(static_cast<float>(i) / 20.0f);
+        });
+        if (range.start < 0.0f && range.end > 0.0f) {
+            const float zeroNorm = parameter.convertTo0to1(0.0f);
+            const bool hasZero = std::ranges::any_of(presets, [zeroNorm](float v) {
+                return std::fabs(v - zeroNorm) < 1e-3f;
+            });
+            if (!hasZero) {
+                presets.insert(std::ranges::upper_bound(presets, zeroNorm), zeroNorm);
+            }
+        }
+        std::ranges::for_each(presets, addValue);
     }
 
     bool applyValueMenuItem(juce::StringRef id, int selection, const std::vector<float> &values,
@@ -538,10 +552,12 @@ public:
         auto *entry = find(id);
         if (entry == nullptr)
             return;
+        const float curNorm = entry->parameter.convertTo0to1(entry->effectiveValue());
+        const auto curText = entry->parameter.getText(curNorm, 64);
         auto *aw = new juce::AlertWindow("Enter Value: " + entry->parameter.getName(64),
-                                         "Current: " + entry->parameter.getCurrentValueAsText(),
+                                         "Current: " + curText,
                                          juce::MessageBoxIconType::NoIcon, &anchor);
-        aw->addTextEditor("val", juce::String(entry->effectiveValue()), "Value:");
+        aw->addTextEditor("val", curText, "Value:");
         aw->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
         aw->enterModalState(true,
@@ -555,7 +571,10 @@ public:
                 const auto txt = aw->getTextEditorContents("val").trim();
                 if (txt.isEmpty())
                     return;
-                const float parsedNorm = e->parameter.getValueForText(txt);
+                const float parsed = e->parameter.getValueForText(txt);
+                const auto rng = e->parameter.getNormalisableRange();
+                const float fallback = e->parameter.convertTo0to1(std::clamp(txt.getFloatValue(), rng.start, rng.end));
+                const float parsedNorm = std::isfinite(parsed) ? std::clamp(parsed, 0.0f, 1.0f) : fallback;
                 setNormalizedParam(*e, parsedNorm);
             }),
             true);

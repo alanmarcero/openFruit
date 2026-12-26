@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Sample.h"
+#include "ParamBinding.h"
 #include "Processor/PluginProcessor.h"
 #include "Theme.h"
 
@@ -31,6 +32,7 @@ public:
 
     void setPalette(const Palette& palette);
     void setFolder(const juce::File& folder);
+    bool clearSearchIfNotEmpty();
     [[nodiscard]] int targetTrackIndex() const noexcept { return targetTrackIdx_; }
 
     std::function<void()> onClose;
@@ -56,6 +58,7 @@ private:
     void refreshFileList();
     void sortItems();
     void applyFilter();
+    void revealChosenFile(const juce::File& file);
     void selectFileByPath(const std::string& fullPath);
     void previewSelectedItem();
     void commitSelection();
@@ -76,18 +79,18 @@ private:
     juce::Label titleLabel_;
     juce::Label folderChip_;
     juce::TextEditor searchBox_;
-    juce::TextButton browseFolderBtn_ { "Browse folder..." };
-    juce::TextButton clearCacheBtn_ { "Clear cache" };
+    MenuTextButton browseFolderBtn_ { "Browse folder..." };
+    MenuTextButton clearCacheBtn_ { "Clear cache" };
     juce::ComboBox sortBox_;
     juce::ComboBox toneBox_; // 1 = all tones, 2..13 = root C..B in any octave
 
     juce::TableListBox table_;
 
-    juce::ToggleButton autoPlayToggle_ { "Autoplay" };
-    juce::TextButton playBtn_ { "Preview" };
+    LockableToggleButton autoPlayToggle_ { "Autoplay" };
+    MenuTextButton playBtn_ { "Preview" };
     juce::Label midiHintLabel_;
-    juce::TextButton commitBtn_ { "Load sample" };
-    juce::TextButton cancelBtn_ { "Cancel" };
+    MenuTextButton commitBtn_ { "Load sample" };
+    MenuTextButton cancelBtn_ { "Cancel" };
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
 };
