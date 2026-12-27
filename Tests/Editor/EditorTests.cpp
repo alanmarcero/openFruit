@@ -1216,6 +1216,47 @@ TEST_CASE("Global keyboard shortcuts stay inert while an inline label or text ed
     CHECK(juce::approximatelyEqual(static_cast<float>(outSlider->getValue()), defaultOutDb));
 }
 
+TEST_CASE("HoverInfoBar defaults to plugin version and renders clear of hover text and resize grip", "[suite][hover]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    ::suite::HoverInfoBar bar;
+    CHECK(bar.versionText() == juce::String("v" JucePlugin_VersionString));
+
+    bar.setSize(600, ::suite::HoverInfoBar::kBarHeight);
+    const auto bg = ::suite::ToolbarTheme{}.bg;
+    const auto idleWithVersion = bar.createComponentSnapshot(bar.getLocalBounds());
+
+    bar.setInfo("Output", "+0.0 dB", 21, false, false, juce::String::repeatedString("desc ", 40));
+    const auto hoveredWithVersion = bar.createComponentSnapshot(bar.getLocalBounds());
+
+    bar.clearInfo();
+    bar.setVersionText({});
+    CHECK(bar.versionText().isEmpty());
+    const auto idleWithoutVersion = bar.createComponentSnapshot(bar.getLocalBounds());
+
+    const auto hasPaintedPixels = [&](const juce::Image& image, int startX, int endX) {
+        return std::ranges::any_of(std::views::iota(1, ::suite::HoverInfoBar::kBarHeight), [&](int y) {
+            return std::ranges::any_of(std::views::iota(startX, endX), [&](int x) {
+                return image.getPixelAt(x, y) != bg;
+            });
+        });
+    };
+
+    const int verStart = bar.getWidth() - 78;
+    const int verEnd = bar.getWidth() - 26;
+    const int gripStart = bar.getWidth() - 18;
+    CHECK(hasPaintedPixels(idleWithVersion, verStart, verEnd));
+    CHECK_FALSE(hasPaintedPixels(idleWithoutVersion, verStart, verEnd));
+    CHECK_FALSE(hasPaintedPixels(hoveredWithVersion, gripStart, bar.getWidth()));
+
+    const bool versionPreservedUnderLongHover = std::ranges::all_of(
+        std::views::iota(1, ::suite::HoverInfoBar::kBarHeight), [&](int y) {
+            return std::ranges::all_of(std::views::iota(verStart, verEnd), [&](int x) {
+                return idleWithVersion.getPixelAt(x, y) == hoveredWithVersion.getPixelAt(x, y);
+            });
+        });
+    CHECK(versionPreservedUnderLongHover);
+}
+
 TEST_CASE("Capture Wave 2 high-resolution renders across views, themes, and sizes", "[editor][screenshots]") {
     const auto dirPath = juce::SystemStats::getEnvironmentVariable("OPENFRUIT_WAVE2_RENDERS", {});
     if (dirPath.isEmpty())

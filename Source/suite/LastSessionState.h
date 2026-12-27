@@ -52,7 +52,10 @@ public:
             || exeLower.contains("pluginval")
             || exeLower.contains("auval")
             || exeLower.contains("auvaltool")
-            || exeLower.contains("scanner");
+            || exeLower.contains("scanner")
+            || exeLower == "python"
+            || exeLower.startsWith("python3")
+            || exeLower == "pythonw";
     }
 
     static bool isPluginHelperProcess()

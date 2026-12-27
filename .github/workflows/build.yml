@@ -89,6 +89,8 @@ jobs:
 
       - name: Validate with pluginval
         run: |
+          $vst3Bins = Get-ChildItem -Path "$env:ARTEFACTS/VST3/openFruit.vst3/Contents/x86_64-win/*.vst3" -File -ErrorAction Stop
+          if (-not $vst3Bins -or ($vst3Bins | Where-Object { $_.Length -eq 0 })) { throw "Missing or empty VST3 binary under Contents/x86_64-win" }
           Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip -OutFile pluginval.zip
           $hash = (Get-FileHash pluginval.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -ne "c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab") { throw "pluginval.zip SHA-256 mismatch: $hash" }

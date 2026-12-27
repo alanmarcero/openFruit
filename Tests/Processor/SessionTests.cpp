@@ -1099,6 +1099,10 @@ TEST_CASE("Host session restore clears any pending MIDI program change", "[proce
 TEST_CASE("Validators and plugin scanners leave the last session alone", "[processor][session]") {
     CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("pluginval"));
     CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("auvaltool"));
+    CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("python"));
+    CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("python3"));
+    CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("python3.12"));
+    CHECK(openfruit::suite::LastSessionState::isPluginHelperProcessName("pythonw"));
     CHECK_FALSE(openfruit::suite::LastSessionState::isPluginHelperProcessName("live"));
 }
 

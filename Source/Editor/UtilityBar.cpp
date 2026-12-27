@@ -326,17 +326,13 @@ void UtilityBar::paint(juce::Graphics& g) {
     g.setColour(palette_.text);
     g.setFont(fonts_->title(18.0f));
     g.drawText("openFruit", 50, 0, 92, getHeight(), juce::Justification::centredLeft, false);
-
-    g.setColour(palette_.textDim);
-    g.setFont(fonts_->mono(11.0f));
-    g.drawText("v" JucePlugin_VersionString, 144, 2, 48, getHeight(), juce::Justification::centredLeft, false);
 }
 
 void UtilityBar::resized() {
     constexpr int btnH = 28;
     const int y = (getHeight() - btnH) / 2;
 
-    int leftX = 198;
+    int leftX = 152;
     undoBtn_.setBounds(leftX, y, 28, btnH);
     leftX += 30;
     redoBtn_.setBounds(leftX, y, 28, btnH);

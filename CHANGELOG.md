@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.0.4
+
+- Moved the version readout from the top-left utility bar to the bottom-right of the docked hover info bar, clear of the window resize grip.
+- Excluded `python`, `python3*`, and `pythonw` helper processes from writing the last-session state file.
+- Verified non-empty Windows VST3 bundle binaries in CI before `pluginval` validation and refreshed screenshots.
+
 ## v2.0.3
 
 - Added `MISSING` sample badges, borders, and tooltips on rack pads and the inspector waveform, direct audio file drag-and-drop onto `InspectorPanel`, and full pitch/duration waveform readouts.
