@@ -13,7 +13,7 @@ SamplePadButton::SamplePadButton(int trackIdx)
       trackIdx_(trackIdx),
       palette_(getPalette(engine::Theme::CyberpunkNeon)) {
     setTitle("Track " + juce::String(trackIdx + 1) + " sample");
-    setTooltip("Click to select and audition. Double-click to browse samples.");
+    setTooltip("Click to select and audition. Double-click to browse samples. Scroll or use the arrows to step through this slot's folder.");
     setClickingTogglesState(false);
 }
 
@@ -33,7 +33,7 @@ void SamplePadButton::setSample(engine::SamplePtr sample, const juce::String& fa
     if (sample_ == nullptr) {
         setButtonText(fallbackName);
         noteBadge_.clear();
-        setTooltip("Audition " + fallbackName + " (double-click to browse)");
+        setTooltip("Audition " + fallbackName + " (double-click to browse, scroll to step through the folder)");
         repaint();
         return;
     }
@@ -55,7 +55,7 @@ void SamplePadButton::setSample(engine::SamplePtr sample, const juce::String& fa
     if (!sample_->tone.hasClearTone)
         noteBadge_ = "~" + noteBadge_;
     setTooltip("Audition " + displayName + "   " + juce::String(engine::formatTone(sample_->tone))
-               + " (double-click to browse)");
+               + " (double-click to browse, scroll to step through the folder)");
 
     if (!sample_->channels.empty() && !sample_->channels.front().empty()) {
         const auto& ch = sample_->channels.front();
@@ -136,6 +136,88 @@ void SamplePadButton::paintButton(juce::Graphics& g, bool hover, bool down) {
     g.setColour(isMissing_ ? palette_.danger : palette_.text);
     g.setFont(fonts_->label(13.0f));
     g.drawText(getButtonText(), inner, juce::Justification::centredLeft, true);
+
+    if (hover) {
+        // Previous / next arrows over the ends of the pad, brighter under the pointer.
+        for (const int side : { -1, 1 }) {
+            auto zone = getLocalBounds().toFloat().reduced(1.0f);
+            zone = side < 0 ? zone.removeFromLeft(static_cast<float>(kArrowWidth)) : zone.removeFromRight(static_cast<float>(kArrowWidth));
+            const bool active = hoverArrow_ == side;
+            g.setColour(fill.withAlpha(0.92f));
+            g.fillRoundedRectangle(zone, 4.0f);
+            if (active) {
+                g.setColour(palette_.accentSecondary.withAlpha(0.18f));
+                g.fillRoundedRectangle(zone, 4.0f);
+            }
+            const auto c = zone.getCentre();
+            juce::Path chevron;
+            chevron.startNewSubPath(c.x - side * 2.5f, c.y - 4.5f);
+            chevron.lineTo(c.x + side * 2.5f, c.y);
+            chevron.lineTo(c.x - side * 2.5f, c.y + 4.5f);
+            g.setColour(active ? palette_.accentSecondary : palette_.textDim);
+            g.strokePath(chevron, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    }
+}
+
+int SamplePadButton::arrowAt(juce::Point<int> position) const noexcept {
+    if (!getLocalBounds().contains(position))
+        return 0;
+    if (position.x < kArrowWidth)
+        return -1;
+    return position.x >= getWidth() - kArrowWidth ? 1 : 0;
+}
+
+void SamplePadButton::mouseMove(const juce::MouseEvent& event) {
+    PopupButton::mouseMove(event);
+    const int arrow = arrowAt(event.getPosition());
+    if (arrow != hoverArrow_) {
+        hoverArrow_ = arrow;
+        repaint();
+    }
+}
+
+void SamplePadButton::mouseExit(const juce::MouseEvent& event) {
+    PopupButton::mouseExit(event);
+    hoverArrow_ = 0;
+    repaint();
+}
+
+void SamplePadButton::mouseDown(const juce::MouseEvent& event) {
+    const int arrow = (event.mods.isLeftButtonDown() && !event.mods.isAltDown()) ? arrowAt(event.getPosition()) : 0;
+    if (arrow != 0) {
+        pressedArrow_ = arrow;
+        if (onStep)
+            onStep(arrow);
+        return; // an arrow press steps; it never selects or auditions the pad
+    }
+    pressedArrow_ = 0;
+    PopupButton::mouseDown(event);
+}
+
+void SamplePadButton::mouseUp(const juce::MouseEvent& event) {
+    if (pressedArrow_ != 0) {
+        pressedArrow_ = 0;
+        return;
+    }
+    PopupButton::mouseUp(event);
+}
+
+void SamplePadButton::mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) {
+    if (!onStep) {
+        PopupButton::mouseWheelMove(event, wheel);
+        return;
+    }
+    // A wheel notch is about 0.5 and a trackpad sends many small amounts, so collect them before stepping.
+    wheelAccum_ += wheel.isReversed ? -wheel.deltaY : wheel.deltaY;
+    constexpr float kStepAmount = 0.15f;
+    if (wheelAccum_ >= kStepAmount) {
+        wheelAccum_ = 0.0f;
+        onStep(-1); // wheel up = earlier in the list
+    } else if (wheelAccum_ <= -kStepAmount) {
+        wheelAccum_ = 0.0f;
+        onStep(1);
+    }
 }
 
 void SamplePadButton::mouseDoubleClick(const juce::MouseEvent& event) {
@@ -215,6 +297,17 @@ TrackRow::TrackRow(int trackIdx, OpenFruitAudioProcessor& processor, ParamRegist
     sampleBtn_.onDoubleClick = [this] {
         if (onOpenBrowser)
             onOpenBrowser(trackIdx_);
+    };
+    sampleBtn_.onStep = [this](int delta) {
+        if (onSelectTrack)
+            onSelectTrack(trackIdx_);
+        if (!processor_.stepSlotSample(trackIdx_, delta))
+            return;
+        // Hear the new sample at once; the old one must not ring on under it.
+        processor_.engine().stopTrack(trackIdx_);
+        processor_.engine().triggerTrack(trackIdx_);
+        if (onSampleLoaded)
+            onSampleLoaded();
     };
     addAndMakeVisible(sampleBtn_);
 

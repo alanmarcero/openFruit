@@ -21,6 +21,7 @@ public:
     void render(float* leftOut, float* rightOut, int numFrames, const TrackSettings& settings) noexcept;
 
     void stopAll() noexcept;
+    void chokeAll() noexcept; // short fade-out of every playing voice
     void chokeGroup(int group) noexcept;
     void noteOff(int midiNote = -1) noexcept; // -1 releases all playing voices
     void setPitchBendMultiplier(double ratio) noexcept;

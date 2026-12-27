@@ -61,6 +61,10 @@ void Voice::start(const SampleData* sample,
     const double basePitchFactor = std::pow(2.0, totalSemitones / 12.0);
     const double sampleRate = (std::isfinite(sample_->sampleRate) && sample_->sampleRate > 0.0) ? sample_->sampleRate : 44100.0;
     speedRatio_ = basePitchFactor * (sampleRate / hostSampleRate);
+    rateRatio_ = sampleRate / hostSampleRate;
+    semitoneOffset_ = semitoneOffset;
+    trackTune_ = trackBaseTune;
+    fineSemitones_ = fineSemitones;
 
     const double rawSubSample = std::isfinite(settings.subSampleOffset) ? settings.subSampleOffset : 0.0;
     const double clampedSubSample = std::clamp(rawSubSample, 0.0, 1.0);
@@ -107,16 +111,14 @@ void Voice::start(const SampleData* sample,
     filter_.reset(hostSampleRate_, settings.lowPassHz, settings.highPassHz);
     drive_.reset(settings.drive);
 
-    const float rawPan = std::isfinite(pan) ? pan : 0.0f;
-    const float clampedPan = std::clamp(rawPan, -1.0f, 1.0f);
-    const float panAngle = (clampedPan + 1.0f) * 0.25f * kPi;
     const float rawVel = std::isfinite(velocity) ? velocity : 0.0f;
-    const float safeVel = std::clamp(rawVel, 0.0f, 1.0f);
-    const float rawVol = std::isfinite(volumeGain) ? volumeGain : 0.0f;
-    const float safeVol = std::max(0.0f, rawVol);
-    const float totalAmp = safeVel * safeVol * settings.accentGain;
-    gainLeft_ = totalAmp * std::cos(panAngle);
-    gainRight_ = totalAmp * std::sin(panAngle);
+    velocityAmp_ = std::clamp(rawVel, 0.0f, 1.0f) * settings.accentGain;
+    volume_ = std::isfinite(volumeGain) ? std::max(0.0f, volumeGain) : 0.0f;
+    pan_ = std::isfinite(pan) ? std::clamp(pan, -1.0f, 1.0f) : 0.0f;
+    gainSmooth_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.005 * hostSampleRate_));
+    updateGainTargets();
+    gainLeft_ = targetLeft_;
+    gainRight_ = targetRight_;
     isPlaying_ = true;
 }
 
@@ -132,6 +134,33 @@ void Voice::updateFilterSettings(float lowPassHz, float highPassHz) noexcept {
 void Voice::stopPrimaryVoice() noexcept {
     isPlaying_ = false;
     sample_ = nullptr;
+}
+
+void Voice::updateGainTargets() noexcept {
+    const float panAngle = (pan_ + 1.0f) * 0.25f * kPi;
+    const float totalAmp = velocityAmp_ * volume_;
+    targetLeft_ = totalAmp * std::cos(panAngle);
+    targetRight_ = totalAmp * std::sin(panAngle);
+}
+
+void Voice::updateSpeed() noexcept {
+    const double totalSemitones = std::clamp(
+        static_cast<double>(semitoneOffset_ + trackTune_) + fineSemitones_, -48.0, 48.0);
+    speedRatio_ = std::pow(2.0, totalSemitones / 12.0) * rateRatio_;
+}
+
+void Voice::updateLiveSettings(float volume, float pan, float driveAmount, int trackTune) noexcept {
+    if (!isPlaying_) {
+        return;
+    }
+    volume_ = std::isfinite(volume) ? std::max(0.0f, volume) : 0.0f;
+    pan_ = std::isfinite(pan) ? std::clamp(pan, -1.0f, 1.0f) : 0.0f;
+    updateGainTargets();
+    drive_.setAmount(driveAmount);
+    if (trackTune != trackTune_) {
+        trackTune_ = trackTune;
+        updateSpeed();
+    }
 }
 
 void Voice::stop() noexcept {
@@ -285,6 +314,8 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
                 ampEnvelope *= 0.5f * (1.0f + std::cos(kPi * fadePhase));
             }
 
+            gainLeft_ += (targetLeft_ - gainLeft_) * gainSmooth_;
+            gainRight_ += (targetRight_ - gainRight_) * gainSmooth_;
             leftOut[frame] += sampL * gainLeft_ * ampEnvelope;
             rightOut[frame] += sampR * gainRight_ * ampEnvelope;
 

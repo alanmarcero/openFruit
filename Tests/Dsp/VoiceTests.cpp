@@ -510,3 +510,57 @@ TEST_CASE("The longest release falls below -60 dBFS within the reported 19 s tai
     CHECK(left[static_cast<size_t>(rate * 18.0)] > 0.001f);
     CHECK(std::abs(left.back()) < 0.001f);
 }
+
+TEST_CASE("Voice follows track level, pan and tune changes while it sounds", "[Voice][live]") {
+    constexpr double sr = 44100.0;
+    std::vector<float> left(4096, 0.0f);
+    std::vector<float> right(4096, 0.0f);
+
+    SECTION("level glides to the new value without a restart") {
+        const auto sample = makeConstantSample(sr, 40000, 0.5f);
+        Voice voice;
+        voice.start(sample.get(), 1.0f, 0, 0, sr, 1.0f, 0.0f);
+        voice.renderNextBlock(left.data(), right.data(), 1024);
+        const float before = left[1000];
+        REQUIRE(before > 0.3f);
+
+        voice.updateLiveSettings(0.25f, 0.0f, 0.0f, 0);
+        std::ranges::fill(left, 0.0f);
+        std::ranges::fill(right, 0.0f);
+        voice.renderNextBlock(left.data(), right.data(), 4096);
+        REQUIRE_THAT(left[4000] / before, Catch::Matchers::WithinAbs(0.25, 0.01));
+        // The change is smoothed, so the first frame is still close to the old level.
+        REQUIRE(left[0] > before * 0.9f);
+    }
+
+    SECTION("pan moves a sounding voice") {
+        const auto sample = makeConstantSample(sr, 40000, 0.5f);
+        Voice voice;
+        voice.start(sample.get(), 1.0f, 0, 0, sr, 1.0f, 0.0f);
+        voice.updateLiveSettings(1.0f, -1.0f, 0.0f, 0);
+        voice.renderNextBlock(left.data(), right.data(), 4096);
+        REQUIRE_THAT(left[4000], Catch::Matchers::WithinAbs(0.5, 0.01));
+        REQUIRE_THAT(right[4000], Catch::Matchers::WithinAbs(0.0, 0.01));
+    }
+
+    SECTION("tune changes the pitch of a sounding voice") {
+        const auto sample = makeSineSample(sr, 40000, 441.0);
+        const auto crossings = [&](int liveTune) {
+            Voice voice;
+            voice.start(sample.get(), 1.0f, 0, 0, sr, 1.0f, 0.0f);
+            voice.updateLiveSettings(1.0f, 0.0f, 0.0f, liveTune);
+            std::ranges::fill(left, 0.0f);
+            std::ranges::fill(right, 0.0f);
+            voice.renderNextBlock(left.data(), right.data(), 4096);
+            int count = 0;
+            for (size_t i = 1; i < left.size(); ++i) {
+                if (left[i - 1] < 0.0f && left[i] >= 0.0f)
+                    ++count;
+            }
+            return count;
+        };
+        const int natural = crossings(0);
+        REQUIRE(natural > 30);
+        REQUIRE(std::abs(crossings(12) - 2 * natural) <= 3);
+    }
+}

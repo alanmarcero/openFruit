@@ -137,21 +137,13 @@ void ChannelRack::updatePlayheadAndMeters() {
 SampleBrowserModal* ChannelRack::openSampleBrowser(int trackIdx, const juce::File& folder) {
     closeSampleBrowser();
 
-    const juce::File savedFolder = processor_.sampleFolder();
-    juce::File initialFolder;
-    if (savedFolder.isDirectory())
-        initialFolder = savedFolder;
-    if (lastBrowsedFolder_.isDirectory())
-        initialFolder = lastBrowsedFolder_;
-    if (folder.isDirectory())
-        initialFolder = folder;
-
-    if (initialFolder.isDirectory()) {
-        lastBrowsedFolder_ = initialFolder;
-        processor_.setSampleFolder(initialFolder);
+    // Each slot reopens in its own folder with its own filters; only an explicit folder overrides that.
+    if (folder.isDirectory()) {
+        lastBrowsedFolder_ = folder;
+        processor_.setSampleFolder(folder);
     }
 
-    activeBrowser_ = std::make_unique<SampleBrowserModal>(trackIdx, processor_, initialFolder);
+    activeBrowser_ = std::make_unique<SampleBrowserModal>(trackIdx, processor_, folder);
     activeBrowser_->setPalette(palette_);
     activeBrowser_->onClose = [this] { closeSampleBrowser(); };
     activeBrowser_->onSampleLoaded = [this] {

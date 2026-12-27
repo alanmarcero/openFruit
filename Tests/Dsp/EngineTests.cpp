@@ -341,7 +341,7 @@ TEST_CASE("Engine applies output dB, smooths volume/gain ramps, and stays transp
         }
 
         engine.setSample(0, makeConstantSample(44100.0, 4096, 0.5f));
-        engine.noteOn(1, 60, 1.0f);
+        engine.noteOn(1, 48, 1.0f);
 
         std::ranges::fill(left, 0.0f);
         std::ranges::fill(right, 0.0f);
@@ -447,8 +447,8 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     engine.setTrackSettings(1, ch5Cfg);
 
     engine.setSustain(1, true);
-    engine.noteOn(1, 64, 0.75f);
-    engine.noteOff(1, 64);
+    engine.noteOn(1, 52, 0.75f);
+    engine.noteOff(1, 52);
 
     const auto heldOut = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     REQUIRE(heldOut[0] > 0.2f);
@@ -458,7 +458,7 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     const auto releasedOut = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     REQUIRE_THAT(releasedOut[200], Catch::Matchers::WithinAbs(0.0f, 1e-5f));
 
-    engine.noteOn(5, 60, 0.85f);
+    engine.noteOn(5, 48, 0.85f);
     const auto ch5Out = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     REQUIRE(ch5Out[0] > 0.2f);
 
@@ -490,7 +490,7 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     engine.setSample(0, makeSineSample(48000.0, 16384, 500.0, 0.5f));
     engine.setPitchBend(1, 12.0f);
     engine.setMasterTuningRatio(1.0);
-    engine.noteOn(1, 60, 1.0f);
+    engine.noteOn(1, 48, 1.0f);
     const auto bentUpOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
     const double bentUpHz = measureHz(bentUpOut, 100, 2000, 48000.0);
     REQUIRE_THAT(bentUpHz, Catch::Matchers::WithinAbs(1000.0, 10.0));
@@ -761,7 +761,7 @@ TEST_CASE("Engine muted, solo-silenced, and hidden tracks never trigger or choke
     Engine advanceEngine;
     advanceEngine.prepare(sr, 2048);
     advanceEngine.setSample(0, makeConstantSample(sr, 1000, 0.5f));
-    advanceEngine.noteOn(1, 60, 1.0f);
+    advanceEngine.noteOn(1, 48, 1.0f);
     const auto preMute = renderSingleBlock(advanceEngine, 200, 120.0, 0.0, false);
     REQUIRE(preMute[0] > 0.2f);
 
@@ -786,8 +786,8 @@ TEST_CASE("Engine multi-out TrackOutputs renders aux track only into aux buffer 
     engine.setSample(0, makeConstantSample(sr, 1024, 0.6f));
     engine.setSample(1, makeConstantSample(sr, 1024, 0.6f));
 
-    engine.noteOn(1, 60, 1.0f);
-    engine.noteOn(2, 60, 1.0f);
+    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(2, 48, 1.0f);
 
     std::vector<float> mainL(frames, 0.0f);
     std::vector<float> mainR(frames, 0.0f);
@@ -835,7 +835,7 @@ TEST_CASE("Engine garbage retirement frees a replaced sample only after the audi
     const std::weak_ptr<const SampleData> weakPlaying = playingSample;
     engine.setSample(0, playingSample);
     playingSample.reset();
-    engine.noteOn(1, 60, 1.0f);
+    engine.noteOn(1, 48, 1.0f);
     renderSingleBlock(engine, 256, 120.0, 0.0, false);
 
     engine.setSample(0, makeConstantSample(sr, 512, 0.1f));
@@ -853,7 +853,7 @@ TEST_CASE("Engine trackLevel rises on note onset and decays across silent blocks
     Engine engine;
     engine.prepare(48000.0, 512);
     engine.setSample(0, makeConstantSample(48000.0, 256, 0.8f));
-    engine.noteOn(1, 60, 1.0f);
+    engine.noteOn(1, 48, 1.0f);
 
     renderSingleBlock(engine, 256, 120.0, 0.0, false);
     const float peak = engine.trackLevel(0);
@@ -870,7 +870,7 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
     Engine engine;
     engine.prepare(sr, 256);
     engine.setSample(0, makeConstantSample(sr, 48000, 0.8f));
-    engine.noteOn(1, 60, 1.0f);
+    engine.noteOn(1, 48, 1.0f);
 
     std::atomic<bool> startRendering { false };
     std::thread writer([&]() {
@@ -904,19 +904,19 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
     writer.join();
     REQUIRE(allBlocksValid);
 
-    // Let the 10 ms outputDb ramp settle at -12 dB (existing voice keeps its start volume 1.0).
+    // Let the 10 ms outputDb ramp settle at -12 dB. The sounding voice follows the live track volume (0.25).
     for (int settle = 0; settle < 10; ++settle) {
         renderSingleBlock(engine, 256, 120.0, 0.0, false);
     }
     const auto settledExisting = renderSingleBlock(engine, 256, 120.0, 0.0, false);
-    const float expectedExisting = 0.8f * 0.7071068f * std::pow(10.0f, -12.0f / 20.0f);
+    const float expectedExisting = 0.8f * 0.7071068f * 0.25f * std::pow(10.0f, -12.0f / 20.0f);
     REQUIRE_THAT(settledExisting.back(), Catch::Matchers::WithinAbs(expectedExisting, 0.002f));
 
     // A fresh note triggered after writer joins picks up finalCfg.volume = 0.25 alongside -12 dB outputDb.
     engine.panic();
-    engine.noteOn(1, 60, 1.0f);
+    engine.noteOn(1, 48, 1.0f);
     const auto settledNewNote = renderSingleBlock(engine, 256, 120.0, 0.0, false);
-    const float expectedNewNote = expectedExisting * 0.25f;
+    const float expectedNewNote = expectedExisting;
     REQUIRE_THAT(settledNewNote.back(), Catch::Matchers::WithinAbs(expectedNewNote, 0.002f));
 }
 
@@ -1004,7 +1004,7 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         REQUIRE_THAT(measureHz(unclearKeyOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 1.5));
 
         engine.panic();
-        engine.noteOn(1, 60, 1.0f);
+        engine.noteOn(1, 48, 1.0f);
         const auto unclearMidiOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
         REQUIRE_THAT(measureHz(unclearMidiOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 1.5));
 
@@ -1025,7 +1025,7 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         cfg.targetKey = 0; // must not offset MIDI noteOn
         engine.setTrackSettings(0, cfg);
 
-        engine.noteOn(1, 77, 1.0f);
+        engine.noteOn(1, 53, 1.0f); // Auto root: D moves into octave 3 (D3 = 50), so +3 st
         const auto midiAutoOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
         REQUIRE_THAT(measureHz(midiAutoOut, 100, 2000), Catch::Matchers::WithinAbs(f5Hz, 1.5));
 
@@ -1040,8 +1040,79 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         engine.setSample(0, makeTonedSample(130.8128, 36, 0.0f, true));
         cfg.rootNote = -1;
         engine.setTrackSettings(0, cfg);
-        engine.noteOn(1, 65, 1.0f); // +29 st above C2
+        engine.noteOn(1, 77, 1.0f); // +29 st above the C3 root
         const auto wideShiftOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
         REQUIRE_THAT(measureHz(wideShiftOut, 100, 2000), Catch::Matchers::WithinAbs(130.8128 * std::pow(2.0, 29.0 / 12.0), 2.5));
     }
+}
+
+TEST_CASE("Engine plays Auto-root samples at their natural pitch in octave 3", "[Engine][pitch][root]") {
+    constexpr double sr = 44100.0;
+    constexpr double toneHz = 441.0;
+    const auto upwardCrossings = [](const std::vector<float>& buffer) {
+        int crossings = 0;
+        for (size_t i = 1; i < buffer.size(); ++i) {
+            if (buffer[i - 1] < 0.0f && buffer[i] >= 0.0f) {
+                ++crossings;
+            }
+        }
+        return crossings;
+    };
+    const auto crossingsAtKey = [&](int detectedNote, bool clear, int key) {
+        Engine engine;
+        engine.prepare(sr, 4096);
+        auto sample = makeSineSample(sr, 20000, toneHz);
+        sample->tone.midiNote = detectedNote;
+        sample->tone.hasClearTone = clear;
+        engine.setSample(0, sample);
+        engine.noteOn(1, key, 1.0f);
+        return upwardCrossings(renderSingleBlock(engine, 4096, 120.0, 0.0, false));
+    };
+    const int naturalCrossings = static_cast<int>(toneHz * 4096.0 / sr); // about 40 at speed 1
+
+    // A clear tone keeps its note name but its natural key is in octave 3: D7 -> D3, G1 -> G3.
+    CHECK(std::abs(crossingsAtKey(98, true, 50) - naturalCrossings) <= 3);
+    CHECK(std::abs(crossingsAtKey(31, true, 55) - naturalCrossings) <= 3);
+    // An unclear tone plays naturally on C3.
+    CHECK(std::abs(crossingsAtKey(98, false, 48) - naturalCrossings) <= 3);
+    // One octave above the natural key doubles the pitch.
+    CHECK(std::abs(crossingsAtKey(98, true, 62) - 2 * naturalCrossings) <= 4);
+}
+
+TEST_CASE("Engine stopTrack fades out a sounding hit and a later hit still plays", "[Engine][audition]") {
+    Engine engine;
+    engine.prepare(44100.0, 512);
+    engine.setSample(0, makeConstantSample(44100.0, 44100, 0.5f));
+
+    engine.triggerTrack(0, 1.0f, 0);
+    REQUIRE(renderSingleBlock(engine, 256, 120.0, 0.0, false).back() > 0.2f);
+
+    engine.stopTrack(0);
+    renderSingleBlock(engine, 512, 120.0, 0.0, false); // the 3 ms fade
+    const auto silent = renderSingleBlock(engine, 512, 120.0, 0.0, false);
+    CHECK(std::ranges::all_of(silent, [](float value) { return std::abs(value) < 1e-6f; }));
+
+    // Stop then trigger in the same block, like stepping to the next sample in the browser.
+    engine.triggerTrack(0, 1.0f, 0);
+    engine.stopTrack(0);
+    engine.triggerTrack(0, 1.0f, 0);
+    renderSingleBlock(engine, 512, 120.0, 0.0, false);
+    CHECK(renderSingleBlock(engine, 256, 120.0, 0.0, false).back() > 0.2f);
+}
+
+TEST_CASE("Engine track level and pan apply to a hit that is already sounding", "[Engine][live]") {
+    Engine engine;
+    engine.prepare(44100.0, 512);
+    engine.setSample(0, makeConstantSample(44100.0, 44100, 0.5f));
+    engine.triggerTrack(0, 1.0f, 0);
+    renderSingleBlock(engine, 1024, 120.0, 0.0, false);
+    const float before = renderSingleBlock(engine, 256, 120.0, 0.0, false).back();
+    REQUIRE(before > 0.2f);
+
+    auto cfg = engine.trackSettings(0);
+    cfg.volume = 0.5f;
+    engine.setTrackSettings(0, cfg);
+    renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+    const float after = renderSingleBlock(engine, 256, 120.0, 0.0, false).back();
+    CHECK_THAT(after / before, Catch::Matchers::WithinAbs(0.5, 0.03));
 }

@@ -56,6 +56,13 @@ public:
         channels_ = {};
     }
 
+    // Changes the amount while keeping the filter state, for a voice that is already sounding.
+    void setAmount(float drive) noexcept {
+        const auto state = channels_;
+        reset(drive);
+        channels_ = state;
+    }
+
     [[nodiscard]] bool isActive() const noexcept { return drive_ > 0.0001f; }
 
     void process(float& left, float& right) noexcept {

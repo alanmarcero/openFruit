@@ -56,6 +56,30 @@ std::vector<float> analysisMono(const std::vector<std::vector<float>>& channels)
     return mono;
 }
 
+float limitPeak(std::vector<std::vector<float>>& channels, double ceiling) {
+    if (!(ceiling > 0.0)) {
+        return 1.0f;
+    }
+    float peak = 0.0f;
+    for (const auto& channel : channels) {
+        for (const float value : channel) {
+            if (std::isfinite(value)) {
+                peak = std::max(peak, std::abs(value));
+            }
+        }
+    }
+    if (peak <= static_cast<float>(ceiling)) {
+        return 1.0f;
+    }
+    const float gain = static_cast<float>(ceiling) / peak;
+    for (auto& channel : channels) {
+        for (float& value : channel) {
+            value *= gain;
+        }
+    }
+    return gain;
+}
+
 SamplePtr makeSample(std::string name,
                      std::string sourceLabel,
                      double sampleRate,

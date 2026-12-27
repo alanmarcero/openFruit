@@ -57,6 +57,14 @@ void buildMipPyramid(SampleData& sample);
 // 15% of channel 0's energy (anti-phase stereo). Implemented in Sample.cpp.
 [[nodiscard]] std::vector<float> analysisMono(const std::vector<std::vector<float>>& channels);
 
+// Browsed files are lowered so their loudest peak sits at this ceiling (-8 dBFS), which matches the
+// Citrus kit. Quieter files are left alone.
+inline constexpr double kBrowsedPeakCeiling = 0.4;
+
+// Scales every channel by one gain of at most 1 so the peak is no higher than ceiling. Does nothing
+// when ceiling <= 0 or the audio is silent. Returns the gain applied. Implemented in Sample.cpp.
+float limitPeak(std::vector<std::vector<float>>& channels, double ceiling);
+
 // Finishes a decoded or synthesised buffer: analyses the tone (unless one is supplied),
 // builds the mip pyramid and marks it loaded. Implemented in Sample.cpp.
 [[nodiscard]] SamplePtr makeSample(std::string name, std::string sourceLabel, double sampleRate,

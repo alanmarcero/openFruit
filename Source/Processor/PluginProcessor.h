@@ -2,8 +2,10 @@
 
 #include "Engine/AnalysisQueue.h"
 #include "Engine/Engine.h"
+#include "BrowserMemory.h"
 #include "Engine/ToneCache.h"
 #include "Parameters.h"
+#include "SlotBrowser.h"
 #include "suite/AbCompare.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/LastSessionState.h"
@@ -63,6 +65,12 @@ public:
 
     [[nodiscard]] openfruit::engine::Engine& engine() noexcept;
     [[nodiscard]] openfruit::engine::ToneCache& toneCache() noexcept;
+    [[nodiscard]] openfruit::BrowserMemory& browserMemory() noexcept { return browserMemory_; }
+    // Per-slot browser folder and filters, shared by the browser window and rack scrolling.
+    [[nodiscard]] openfruit::SlotBrowser& slotBrowser() noexcept { return slotBrowser_; }
+    // Loads the next (delta > 0) or previous sample in the slot's browser list. Returns false when the
+    // list has nothing to step to.
+    bool stepSlotSample(int track, int delta);
     [[nodiscard]] openfruit::engine::AnalysisQueue& analysisQueue() noexcept;
     [[nodiscard]] juce::AudioProcessorValueTreeState& apvts() noexcept;
     [[nodiscard]] MidiCcMapping& midiCc() noexcept;
@@ -131,6 +139,10 @@ private:
     openfruit::engine::Engine engine_;
     openfruit::engine::ToneCache toneCache_ { openfruit::engine::ToneCache::defaultFile() };
     std::unique_ptr<openfruit::engine::AnalysisQueue> analysisQueue_;
+    // Plugin hosts share one memory file; unit tests (no wrapper) keep it in memory.
+    openfruit::SlotBrowser slotBrowser_ { toneCache_ };
+    openfruit::BrowserMemory browserMemory_ { wrapperType == wrapperType_Undefined ? juce::File()
+                                                                                   : openfruit::BrowserMemory::defaultFile() };
 
     using RawParameter = const std::atomic<float>*;
     juce::AudioProcessorValueTreeState apvts_;

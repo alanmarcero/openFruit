@@ -28,10 +28,21 @@ public:
     [[nodiscard]] const juce::String& noteBadge() const noexcept { return noteBadge_; }
     void paintButton(juce::Graphics& g, bool isMouseOverButton, bool isButtonDown) override;
     void mouseDoubleClick(const juce::MouseEvent& event) override;
+    // The slot's browser: the wheel or a click on the arrows shown at either end steps to the previous
+    // (-1) or next (+1) sample in its folder, with the slot's filters applied.
+    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override;
+    void mouseDown(const juce::MouseEvent& event) override;
+    void mouseUp(const juce::MouseEvent& event) override;
+    void mouseMove(const juce::MouseEvent& event) override;
+    void mouseExit(const juce::MouseEvent& event) override;
 
     std::function<void()> onDoubleClick;
+    std::function<void(int delta)> onStep;
 
 private:
+    static constexpr int kArrowWidth = 16;
+    [[nodiscard]] int arrowAt(juce::Point<int> position) const noexcept; // -1 left, +1 right, 0 none
+
     const int trackIdx_;
     juce::SharedResourcePointer<FruitFonts> fonts_;
     Palette palette_;
@@ -39,6 +50,9 @@ private:
     juce::Path thumbPath_;
     juce::String noteBadge_;
     bool isMissing_ = false;
+    int hoverArrow_ = 0;
+    int pressedArrow_ = 0;
+    float wheelAccum_ = 0.0f;
 };
 
 class TrackRow final : public juce::Component,

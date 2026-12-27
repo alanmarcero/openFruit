@@ -58,6 +58,8 @@ public:
     // [message] Queues a one-shot hit with the track's settings (audition, row click). 64-entry
     // single-producer queue drained by the audio thread.
     void triggerTrack(int track, float velocity = 0.85f, int semitoneOffset = 0) noexcept;
+    // [message] Queues a short fade-out of every voice on the track (ends an audition). Shares the queue.
+    void stopTrack(int track) noexcept;
 
     // Transport [any]
     void setPlaying(bool playing) noexcept; // also arms host sync when true

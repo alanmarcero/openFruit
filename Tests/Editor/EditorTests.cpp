@@ -1375,3 +1375,246 @@ TEST_CASE("Capture Wave 2 high-resolution renders across views, themes, and size
     processor.setSampleFolder(previousFolder);
     sampleDir.deleteRecursively();
 }
+
+namespace {
+
+void writeToneWav(const juce::File& file, double durationSeconds) {
+    std::unique_ptr<juce::FileOutputStream> out(file.createOutputStream());
+    REQUIRE(out != nullptr);
+    constexpr uint32_t sampleRate = 44100;
+    const uint32_t numSamples = static_cast<uint32_t>(sampleRate * durationSeconds);
+    const uint32_t dataBytes = numSamples * 2;
+    out->write("RIFF", 4);
+    out->writeInt(static_cast<int>(36 + dataBytes));
+    out->write("WAVEfmt ", 8);
+    out->writeInt(16);
+    out->writeShort(1);
+    out->writeShort(1);
+    out->writeInt(static_cast<int>(sampleRate));
+    out->writeInt(static_cast<int>(sampleRate * 2));
+    out->writeShort(2);
+    out->writeShort(16);
+    out->write("data", 4);
+    out->writeInt(static_cast<int>(dataBytes));
+    for (uint32_t i = 0; i < numSamples; ++i)
+        out->writeShort(static_cast<short>(20000.0 * std::sin(6.283185307 * 220.0 * i / sampleRate)));
+    out->flush();
+}
+
+float renderPeak(OpenFruitAudioProcessor& processor, int frames) {
+    std::vector<float> left(static_cast<size_t>(frames), 0.0f);
+    std::vector<float> right(static_cast<size_t>(frames), 0.0f);
+    processor.engine().process(left.data(), right.data(), frames, { 120.0, 0.0, false });
+    float peak = 0.0f;
+    for (const float value : left)
+        peak = std::max(peak, std::abs(value));
+    return peak;
+}
+
+} // namespace
+
+TEST_CASE("Each slot reopens its browser in its own folder with its own filters", "[editor][browser][slots]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-slots");
+    root.deleteRecursively();
+    const auto drums = root.getChildFile("drums");
+    const auto hats = root.getChildFile("hats");
+    REQUIRE(drums.createDirectory());
+    REQUIRE(hats.createDirectory());
+    writeTestWav(drums.getChildFile("kick_a.wav"), 0.1);
+    writeTestWav(drums.getChildFile("snare_b.wav"), 0.1);
+    writeTestWav(hats.getChildFile("hat_a.wav"), 0.1);
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    auto editor = openEditor(processor);
+
+    editor->openSampleBrowser(0, drums);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    REQUIRE(browser->getNumRows() == 2);
+    auto* search = findVisible<juce::TextEditor>(*browser);
+    REQUIRE(search != nullptr);
+    search->setText("kick", false);
+    if (search->onTextChange)
+        search->onTextChange();
+    REQUIRE(browser->getNumRows() == 1);
+    browser->onClose();
+
+    editor->openSampleBrowser(1, hats);
+    browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    CHECK(browser->getNumRows() == 1);
+    browser->onClose();
+
+    // Slot 0 comes back to the drums folder with the "kick" search still applied.
+    editor->openSampleBrowser(0);
+    browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    CHECK(browser->getNumRows() == 1);
+    search = findVisible<juce::TextEditor>(*browser);
+    REQUIRE(search != nullptr);
+    CHECK(search->getText() == "kick");
+    CHECK(processor.slotBrowser().state(0).folder == drums);
+    CHECK(processor.slotBrowser().state(1).folder == hats);
+    CHECK(processor.slotBrowser().state(1).query.isEmpty());
+    browser->onClose();
+
+    processor.setSampleFolder(previousFolder);
+    root.deleteRecursively();
+}
+
+TEST_CASE("Sample browser goes up and back, and remembers recent and pinned folders", "[editor][browser][folders]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-nav");
+    root.deleteRecursively();
+    const auto child = root.getChildFile("child");
+    REQUIRE(child.createDirectory());
+    writeTestWav(child.getChildFile("kick.wav"), 0.1);
+    writeTestWav(root.getChildFile("top.wav"), 0.1);
+
+    OpenFruitAudioProcessor processor;
+    const auto previousFolder = processor.sampleFolder();
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0, child);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    CHECK(processor.browserMemory().recent().front() == child.getFullPathName());
+
+    auto* up = findButton(*browser, "Up");
+    auto* back = findButton(*browser, "Back");
+    auto* pin = findButton(*browser, "Pin");
+    REQUIRE(up != nullptr);
+    REQUIRE(back != nullptr);
+    REQUIRE(pin != nullptr);
+    CHECK_FALSE(back->isEnabled());
+
+    up->onClick();
+    CHECK(processor.browserMemory().recent().front() == root.getFullPathName());
+    CHECK(processor.slotBrowser().state(0).folder == root);
+    CHECK(browser->getNumRows() == 2); // top.wav and child/kick.wav
+    CHECK(back->isEnabled());
+
+    back->onClick();
+    CHECK(processor.slotBrowser().state(0).folder == child);
+    CHECK(browser->getNumRows() == 1);
+    CHECK_FALSE(back->isEnabled());
+
+    pin->onClick();
+    CHECK(processor.browserMemory().isPinned(child));
+    CHECK(pin->getButtonText() == "Unpin");
+    pin->onClick();
+    CHECK_FALSE(processor.browserMemory().isPinned(child));
+
+    // A new browser for another slot starts from the most recent folder.
+    browser->onClose();
+    editor->openSampleBrowser(3);
+    browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    CHECK(browser->getNumRows() == 1);
+
+    processor.setSampleFolder(previousFolder);
+    root.deleteRecursively();
+}
+
+TEST_CASE("Sample browser stops the audition when the selection changes or focus is lost", "[editor][browser][audition]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-browser-stop");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    writeToneWav(dir.getChildFile("a_tone.wav"), 2.0);
+    writeToneWav(dir.getChildFile("b_tone.wav"), 2.0);
+
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(44100.0, 512);
+    processor.browserMemory().setAutoplay(false);
+    const auto previousFolder = processor.sampleFolder();
+    auto editor = openEditor(processor);
+    editor->openSampleBrowser(0, dir);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    auto* table = findVisible<juce::TableListBox>(*browser);
+    auto* preview = findButton(*browser, "Preview");
+    REQUIRE(table != nullptr);
+    REQUIRE(preview != nullptr);
+
+    table->selectRow(0);
+    preview->onClick();
+    CHECK(renderPeak(processor, 512) > 0.01f);
+
+    table->selectRow(1); // changing the selection ends the sample that is playing
+    renderPeak(processor, 512);
+    CHECK(renderPeak(processor, 512) < 1e-4f);
+
+    preview->onClick();
+    CHECK(renderPeak(processor, 512) > 0.01f);
+    browser->focusOfChildComponentChanged(juce::Component::focusChangedDirectly); // nothing in the browser has focus
+    renderPeak(processor, 512);
+    CHECK(renderPeak(processor, 512) < 1e-4f);
+
+    // The audition follows Autoplay: on, it plays as soon as a row is selected.
+    auto* autoplay = findButton(*browser, "Autoplay");
+    REQUIRE(autoplay != nullptr);
+    autoplay->setToggleState(true, juce::sendNotificationSync);
+    CHECK(processor.browserMemory().autoplay());
+    table->selectRow(0);
+    CHECK(renderPeak(processor, 512) > 0.01f);
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}
+
+TEST_CASE("Stepping a slot loads the next sample in its folder with its filters", "[editor][browser][slots]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-slot-step");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    writeToneWav(dir.getChildFile("kick_a.wav"), 0.2);
+    writeToneWav(dir.getChildFile("kick_b.wav"), 0.2);
+    writeToneWav(dir.getChildFile("snare_c.wav"), 0.2);
+
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(44100.0, 512);
+    const auto previousFolder = processor.sampleFolder();
+    auto& slot = processor.slotBrowser().state(0);
+    slot.folder = dir;
+    slot.sortMode = static_cast<int>(openfruit::SampleSort::Name);
+    REQUIRE(processor.loadSampleFile(0, dir.getChildFile("kick_a.wav")));
+
+    REQUIRE(processor.stepSlotSample(0, 1));
+    CHECK(processor.engine().sample(0)->name == "kick_b");
+    REQUIRE(processor.stepSlotSample(0, 1));
+    CHECK(processor.engine().sample(0)->name == "snare_c");
+    REQUIRE(processor.stepSlotSample(0, 1)); // wraps around
+    CHECK(processor.engine().sample(0)->name == "kick_a");
+    REQUIRE(processor.stepSlotSample(0, -1));
+    CHECK(processor.engine().sample(0)->name == "snare_c");
+
+    slot.query = "kick";
+    REQUIRE(processor.stepSlotSample(0, 1)); // snare_c is outside the filter, so the first match
+    CHECK(processor.engine().sample(0)->name == "kick_a");
+    REQUIRE(processor.stepSlotSample(0, -1));
+    CHECK(processor.engine().sample(0)->name == "kick_b");
+
+    // Another slot is not affected by slot 0's filter.
+    REQUIRE(processor.loadSampleFile(1, dir.getChildFile("snare_c.wav")));
+    processor.slotBrowser().state(1).folder = dir;
+    processor.slotBrowser().state(1).sortMode = static_cast<int>(openfruit::SampleSort::Name);
+    REQUIRE(processor.stepSlotSample(1, 1));
+    CHECK(processor.engine().sample(1)->name == "kick_a");
+
+    // The mouse wheel over a slot's sample pad steps it the same way.
+    auto editor = openEditor(processor);
+    auto* pad = dynamic_cast<SamplePadButton*>(findVisible<juce::Button>(*editor, "Track 1 sample"));
+    REQUIRE(pad != nullptr);
+    juce::MouseWheelDetails wheel;
+    wheel.deltaY = -0.5f; // one notch down = next
+    pad->mouseWheelMove(mouseAt(*pad, juce::ModifierKeys()), wheel);
+    CHECK(processor.engine().sample(0)->name == "kick_a");
+    wheel.deltaY = 0.5f; // one notch up = previous
+    pad->mouseWheelMove(mouseAt(*pad, juce::ModifierKeys()), wheel);
+    CHECK(processor.engine().sample(0)->name == "kick_b");
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
+}

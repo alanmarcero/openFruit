@@ -1,4 +1,5 @@
 #include "AudioDecoder.h"
+#include "PitchAnalyzer.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -411,7 +412,7 @@ std::optional<DecodedAudio> decodeAudioFile(const std::string& path, int64_t max
     return parseWaveOrAiffMemory(buffer.data(), buffer.size(), maxFrames);
 }
 
-SamplePtr loadSampleFile(const std::string& path, const ToneAnalysis* knownTone) {
+SamplePtr loadSampleFile(const std::string& path, const ToneAnalysis* knownTone, double peakCeiling) {
     auto decoded = decodeAudioFile(path, -1);
     if (!decoded.has_value() || decoded->channels.empty()) {
         return {};
@@ -420,6 +421,14 @@ SamplePtr loadSampleFile(const std::string& path, const ToneAnalysis* knownTone)
     const std::string name = juce::File(juce::String::fromUTF8(path.c_str()))
                                  .getFileNameWithoutExtension()
                                  .toStdString();
+    ToneAnalysis analysed;
+    if (peakCeiling > 0.0 && knownTone == nullptr) {
+        const auto mono = analysisMono(decoded->channels);
+        const double rate = decoded->sampleRate > 0.0 ? decoded->sampleRate : 44100.0;
+        analysed = analyzeTone(mono.data(), static_cast<int64_t>(mono.size()), rate);
+        knownTone = &analysed;
+    }
+    limitPeak(decoded->channels, peakCeiling);
     return makeSample(name, path, decoded->sampleRate, std::move(decoded->channels), knownTone);
 }
 

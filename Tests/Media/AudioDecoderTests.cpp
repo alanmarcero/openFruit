@@ -336,3 +336,58 @@ TEST_CASE("decodeAudioFile and loadSampleFile handle FLAC, OGG, AIFF, and WAV fi
 
     tempDir.deleteRecursively();
 }
+
+TEST_CASE("limitPeak lowers only audio above the ceiling", "[Sample][level]") {
+    std::vector<std::vector<float>> loud { { 0.8f, -0.4f }, { 0.2f, 0.1f } };
+    const float gain = limitPeak(loud, 0.4);
+    CHECK_THAT(gain, Catch::Matchers::WithinAbs(0.5, 1e-6));
+    CHECK_THAT(loud[0][0], Catch::Matchers::WithinAbs(0.4, 1e-6));
+    CHECK_THAT(loud[0][1], Catch::Matchers::WithinAbs(-0.2, 1e-6));
+    CHECK_THAT(loud[1][0], Catch::Matchers::WithinAbs(0.1, 1e-6));
+
+    std::vector<std::vector<float>> quiet { { 0.3f, -0.2f } };
+    CHECK(limitPeak(quiet, 0.4) == 1.0f);
+    CHECK_THAT(quiet[0][0], Catch::Matchers::WithinAbs(0.3, 1e-6));
+
+    std::vector<std::vector<float>> untouched { { 0.9f } };
+    CHECK(limitPeak(untouched, 0.0) == 1.0f);
+    CHECK_THAT(untouched[0][0], Catch::Matchers::WithinAbs(0.9, 1e-6));
+
+    std::vector<std::vector<float>> silent { { 0.0f, 0.0f } };
+    CHECK(limitPeak(silent, 0.4) == 1.0f);
+}
+
+TEST_CASE("loadSampleFile lowers a loud file to the peak ceiling and keeps its detected tone", "[AudioDecoder][level]") {
+    const juce::File tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                   .getChildFile("openfruit_media_level_tests");
+    tempDir.deleteRecursively();
+    REQUIRE(tempDir.createDirectory());
+
+    constexpr int sampleRate = 44100;
+    constexpr int numFrames = 22050;
+    juce::AudioBuffer<float> source(1, numFrames);
+    for (int i = 0; i < numFrames; ++i) {
+        source.setSample(0, i, 0.9f * static_cast<float>(std::sin(kTwoPi * 220.0 * i / sampleRate)));
+    }
+    juce::WavAudioFormat wavFmt;
+    const std::string path = writeJuceTestAudio(tempDir, wavFmt, "loud.wav", source, sampleRate);
+
+    const auto peakOf = [](const SamplePtr& sample) {
+        float peak = 0.0f;
+        for (const auto& channel : sample->channels) {
+            for (const float value : channel)
+                peak = std::max(peak, std::abs(value));
+        }
+        return peak;
+    };
+    const auto plain = loadSampleFile(path);
+    const auto leveled = loadSampleFile(path, nullptr, kBrowsedPeakCeiling);
+    REQUIRE(plain != nullptr);
+    REQUIRE(leveled != nullptr);
+    CHECK_THAT(peakOf(plain), Catch::Matchers::WithinAbs(0.9, 0.01));
+    CHECK_THAT(peakOf(leveled), Catch::Matchers::WithinAbs(kBrowsedPeakCeiling, 0.01));
+    CHECK(leveled->tone.midiNote == plain->tone.midiNote);
+    CHECK(leveled->tone.hasClearTone == plain->tone.hasClearTone);
+
+    tempDir.deleteRecursively();
+}

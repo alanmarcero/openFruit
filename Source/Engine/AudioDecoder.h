@@ -25,7 +25,9 @@ struct DecodedAudio {
 [[nodiscard]] std::optional<DecodedAudio> decodeAudioMemory(const void* data, size_t size, int64_t maxFrames = -1);
 
 // Full decode into a ready-to-play sample named after the file (no extension), with
-// sourceLabel = full path. Reuses knownTone when given. Returns nullptr when unreadable.
-[[nodiscard]] SamplePtr loadSampleFile(const std::string& path, const ToneAnalysis* knownTone = nullptr);
+// sourceLabel = full path. Reuses knownTone when given. peakCeiling > 0 lowers a louder file to that
+// peak (see limitPeak); the tone is still analysed on the original audio. Returns nullptr when unreadable.
+[[nodiscard]] SamplePtr loadSampleFile(const std::string& path, const ToneAnalysis* knownTone = nullptr,
+                                       double peakCeiling = 0.0);
 
 } // namespace openfruit::engine

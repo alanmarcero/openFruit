@@ -625,7 +625,8 @@ bool OpenFruitAudioProcessor::loadSampleFile(int track, const juce::File& file) 
     const openfruit::engine::ToneAnalysis* knownTone = nullptr;
     if (cachedTone.has_value())
         knownTone = &*cachedTone;
-    auto sample = openfruit::engine::loadSampleFile(path, knownTone);
+    const double peakCeiling = browserMemory_.levelMatch() ? openfruit::engine::kBrowsedPeakCeiling : 0.0;
+    auto sample = openfruit::engine::loadSampleFile(path, knownTone, peakCeiling);
     if (sample == nullptr)
         return false;
 
@@ -634,6 +635,15 @@ bool OpenFruitAudioProcessor::loadSampleFile(int track, const juce::File& file) 
 
     loadSample(track, std::move(sample));
     return true;
+}
+
+bool OpenFruitAudioProcessor::stepSlotSample(int track, int delta) {
+    if (track < 0 || track >= openfruit::engine::kMaxTracks)
+        return false;
+    const auto current = engine_.sample(track);
+    const std::string currentPath = current != nullptr ? current->sourceLabel : std::string();
+    const auto next = slotBrowser_.neighbour(track, currentPath, delta, browserMemory_.sortMode(), sampleFolder_);
+    return next.existsAsFile() && loadSampleFile(track, next);
 }
 
 juce::File OpenFruitAudioProcessor::sampleFolder() const {

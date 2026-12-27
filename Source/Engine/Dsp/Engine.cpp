@@ -60,14 +60,19 @@ struct AtomicTrackSettings {
     }
 };
 
+// The key on which an Auto-root sample plays at its natural pitch is in octave 3 (C3 = 48, the same
+// note names the sample browser shows).
+constexpr int kNaturalRootC3 = 48;
+
 struct RootPitch {
     bool hasRoot = false;
-    int midiNote = 60;
+    int midiNote = kNaturalRootC3;
     float detuneCancelCents = 0.0f;
 };
 
-// Uses the per-track root override when set, otherwise the detected tone only when clear,
-// so unclear percussion samples never shift by the C3 analysis fallback.
+// Uses the per-track root override when set. On Auto, a clear detected tone keeps its note name but
+// moves into octave 3, so a sample never needs a high or low key to sound natural; an unclear tone
+// plays naturally on C3 and is never shifted by Key tuning.
 RootPitch sampleRootPitch(const SampleData& sample, const TrackSettings& cfg) noexcept {
     if (cfg.rootNote >= 0) {
         return { true, std::clamp(cfg.rootNote, 0, 127), 0.0f };
@@ -78,13 +83,15 @@ RootPitch sampleRootPitch(const SampleData& sample, const TrackSettings& cfg) no
     const float detuneCancel = std::isfinite(sample.tone.fineDetuneCents)
         ? -std::clamp(sample.tone.fineDetuneCents, -50.0f, 50.0f)
         : 0.0f;
-    return { true, std::clamp(sample.tone.midiNote, 0, 127), detuneCancel };
+    const int pitchClass = ((sample.tone.midiNote % 12) + 12) % 12;
+    return { true, kNaturalRootC3 + pitchClass, detuneCancel };
 }
 
 struct ManualHit {
     int track = 0;
     float velocity = 0.85f;
     int semitone = 0;
+    bool stop = false; // fade out the track's voices instead of starting one
 };
 
 struct RetiredSample {
@@ -327,7 +334,9 @@ void Engine::process(float* left,
     while (manualReadIdx != manualWriteIdx) {
         const ManualHit hit = impl_->manualQueue[static_cast<size_t>(manualReadIdx)];
         manualReadIdx = (manualReadIdx + 1) % kManualQueueCapacity;
-        if (hit.track >= 0 && hit.track < kMaxTracks) {
+        if (hit.track >= 0 && hit.track < kMaxTracks && hit.stop) {
+            impl_->tracks[static_cast<size_t>(hit.track)].chokeAll();
+        } else if (hit.track >= 0 && hit.track < kMaxTracks) {
             const SampleData* samplePtr = impl_->liveSampleForTrack(hit.track);
             if (samplePtr != nullptr) {
                 const auto& trackCfg = settingsSnapshot[static_cast<size_t>(hit.track)];
@@ -639,6 +648,19 @@ void Engine::triggerTrack(int track, float velocity, int semitoneOffset) noexcep
         return;
     }
     impl_->manualQueue[static_cast<size_t>(writeIdx)] = { track, velocity, semitoneOffset };
+    impl_->manualWrite.store(nextIdx, std::memory_order_release);
+}
+
+void Engine::stopTrack(int track) noexcept {
+    if (track < 0 || track >= kMaxTracks) {
+        return;
+    }
+    const int writeIdx = impl_->manualWrite.load(std::memory_order_relaxed);
+    const int nextIdx = (writeIdx + 1) % kManualQueueCapacity;
+    if (nextIdx == impl_->manualRead.load(std::memory_order_acquire)) {
+        return;
+    }
+    impl_->manualQueue[static_cast<size_t>(writeIdx)] = { track, 0.0f, 0, true };
     impl_->manualWrite.store(nextIdx, std::memory_order_release);
 }
 

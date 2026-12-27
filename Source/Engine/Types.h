@@ -115,7 +115,7 @@ struct TrackSettings {
     float sustain = 1.0f;
     float releaseSeconds = 0.0f;
     int targetKey = -1; // -1 = off, 0..11 = C..B
-    int rootNote = -1;  // -1 = auto (detected if clear, else C4 for MIDI), 0..127 = manual MIDI root
+    int rootNote = -1;  // -1 = auto (detected note moved into octave 3 if clear, else C3), 0..127 = manual MIDI root
 };
 
 struct GrooveSettings {

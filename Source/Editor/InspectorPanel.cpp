@@ -127,7 +127,7 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     for (int midiNote = 0; midiNote < 128; ++midiNote)
         rootBox_.addItem(engine::midiNoteName(midiNote), midiNote + 2);
     rootBox_.setTitle("Root note");
-    rootBox_.setTooltip("Override the sample's root note for Key tuning and MIDI playback (Auto uses detected pitch when clear, else C4 for MIDI)");
+    rootBox_.setTooltip("Override the sample's root note for Key tuning and MIDI playback (Auto plays the sample naturally in octave 3: the detected note when clear, else C3)");
     trackPage_.addAndMakeVisible(rootBox_);
 
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {

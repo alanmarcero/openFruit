@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.0
+
+- The sample browser remembers where you were. A Folders menu lists pinned and recent folders, the subfolders of the current folder and common places, Up and Back buttons (Alt+Up, Alt+Left) move between folders, and the sort order, Autoplay and the new Level match setting persist between sessions. The folder bar shows the end of a long path and how many samples match.
+- Every track slot has its own browser folder, search, tone filter and sort. Scrolling the mouse wheel over a slot's sample pad, or clicking the arrows that appear at its ends, loads the previous or next sample in that folder with the slot's filters applied, and plays it.
+- The browser's Up and Down keys move through the list while the search box has focus, Ctrl/Cmd+F focuses the search box, and Backspace goes to the parent folder.
+- Autoplay stops the previous sample when you select another and when the browser loses focus. A sample no longer keeps sounding after you cancel or load.
+- Level match (on by default) lowers loud samples to -8 dBFS peak when they load. Browsed samples used to play at full scale, far above the Citrus kit.
+- Level, Pan, Drive and Pitch changes apply to a sample that is already playing, with level and pan smoothed over 5 ms. They used to apply from the next hit.
+- Auto root now places a sample's natural pitch in octave 3. A clear tone keeps its note name (a D7 hat plays naturally on D3) and an unclear tone plays naturally on C3. It used to use the detected octave or C4, so many samples needed a high key. Root note overrides are unchanged.
+
 ## v2.0.4
 
 - Moved the version readout from the top-left utility bar to the bottom-right of the docked hover info bar, clear of the window resize grip.

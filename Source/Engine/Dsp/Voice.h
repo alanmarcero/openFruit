@@ -46,6 +46,9 @@ public:
     void choke() noexcept;
     void setPitchBendMultiplier(double ratio) noexcept;
     void updateFilterSettings(float lowPassHz, float highPassHz) noexcept;
+    // Applies track Level, Pan, Drive and Tune to a voice that is already sounding. Level and pan
+    // glide over about 5 ms so a moving control does not click.
+    void updateLiveSettings(float volume, float pan, float driveAmount, int trackTune) noexcept;
 
     [[nodiscard]] bool isPlaying() const noexcept { return isPlaying_; }
     [[nodiscard]] bool hasActiveTail() const noexcept { return tailPos_ < tailLength_; }
@@ -61,6 +64,8 @@ private:
     static constexpr int kMaxShadowTailFrames = 768;
 
     void stopPrimaryVoice() noexcept;
+    void updateGainTargets() noexcept;
+    void updateSpeed() noexcept;
 
     const SampleData* sample_ = nullptr;
     double readPosition_ = 0.0;
@@ -85,6 +90,16 @@ private:
     int direction_ = 1;
     float gainLeft_ = 1.0f;
     float gainRight_ = 1.0f;
+    float targetLeft_ = 1.0f;
+    float targetRight_ = 1.0f;
+    float gainSmooth_ = 1.0f;
+    float velocityAmp_ = 1.0f; // velocity * accent
+    float volume_ = 1.0f;
+    float pan_ = 0.0f;
+    int semitoneOffset_ = 0;
+    int trackTune_ = 0;
+    double fineSemitones_ = 0.0;
+    double rateRatio_ = 1.0; // sample rate / host rate
     int chokeGroup_ = 0;
     int midiNote_ = -1;
     int activeMipIndex_ = -1;

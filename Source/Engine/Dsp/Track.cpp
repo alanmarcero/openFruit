@@ -58,6 +58,7 @@ void Track::render(float* leftOut, float* rightOut, int numFrames, const TrackSe
             continue;
         }
         voice.updateFilterSettings(settings.lowPassHz, settings.highPassHz);
+        voice.updateLiveSettings(settings.volume, settings.pan, settings.drive, settings.tune);
         voice.renderNextBlock(leftOut, rightOut, numFrames);
     }
 }
@@ -65,6 +66,14 @@ void Track::render(float* leftOut, float* rightOut, int numFrames, const TrackSe
 void Track::stopAll() noexcept {
     for (auto& voice : voices_) {
         voice.stop();
+    }
+}
+
+void Track::chokeAll() noexcept {
+    for (auto& voice : voices_) {
+        if (voice.isPlaying()) {
+            voice.choke();
+        }
     }
 }
 
