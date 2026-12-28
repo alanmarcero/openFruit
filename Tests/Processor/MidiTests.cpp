@@ -11,6 +11,15 @@
 
 using namespace openfruit;
 
+namespace {
+
+// Tracks start in Auto/Sequence mode, which ignores MIDI notes.
+void useMidiInput(OpenFruitAudioProcessor& processor, int track = 0) {
+    processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, track))->setValueNotifyingHost(1.0f);
+}
+
+} // namespace
+
 TEST_CASE("OpenFruit releases MIDI voices at their event sample offset", "[processor][midi]") {
     engine::Engine engine;
     engine.prepare(8000.0, 256);
@@ -18,6 +27,7 @@ TEST_CASE("OpenFruit releases MIDI voices at their event sample offset", "[proce
     auto sample = engine::makeSample("test", "test.wav", 8000.0, { std::vector<float>(2048, 1.0f) });
     engine.setSample(0, sample);
     engine::TrackSettings settings;
+    settings.mode = engine::TrackMode::MidiInput;
     settings.releaseSeconds = 0.02f;
     engine.setTrackSettings(0, settings);
 
@@ -53,6 +63,7 @@ TEST_CASE("Assigned CC controls a track at its sample offset and survives kit re
 
     auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(256, 1.0f) });
     processor.engine().setSample(0, sample);
+    useMidiInput(processor);
 
     juce::AudioBuffer<float> audio(2, 128);
     juce::MidiBuffer events;
@@ -150,6 +161,7 @@ TEST_CASE("All 5 factory presets render finite audio with expected transport and
         if (name == "Blank") {
             CHECK(transportPeak < 1.0e-5f);
             processor.engine().setPlaying(false);
+            useMidiInput(processor);
             float midiPeak = 0.0f;
             bool midiFinite = true;
             for (int block = 0; block < 8; ++block) {
@@ -198,6 +210,7 @@ TEST_CASE("CC 120 hard-silences active voices immediately", "[processor][midi]")
     processor.prepareToPlay(8000.0, 128);
     auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(2048, 0.8f) });
     processor.engine().setSample(0, sample);
+    useMidiInput(processor);
     auto* releaseParam = processor.apvts().getParameter(params::trackId(params::TrackParam::Release, 0));
     releaseParam->setValueNotifyingHost(releaseParam->convertTo0to1(0.05f));
 
@@ -218,6 +231,7 @@ TEST_CASE("CC 64 sustain holds notes across note-off until released", "[processo
     processor.prepareToPlay(8000.0, 256);
     auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(4096, 0.8f) });
     processor.engine().setSample(0, sample);
+    useMidiInput(processor);
     auto* releaseParam = processor.apvts().getParameter(params::trackId(params::TrackParam::Release, 0));
     releaseParam->setValueNotifyingHost(releaseParam->convertTo0to1(0.01f));
 
@@ -245,6 +259,7 @@ TEST_CASE("Pitch bend shifts ringing voice pitch within configured bend range", 
     for (size_t i = 0; i < sine.size(); ++i)
         sine[i] = std::sin(2.0f * 3.14159265f * 400.0f * static_cast<float>(i) / 8000.0f);
     processor.engine().setSample(0, engine::makeSample("sine", "sine.wav", 8000.0, { sine }));
+    useMidiInput(processor);
 
     auto ext = processor.extendedSettings();
     ext.rt.pitchBendRangeOverride = 12;
@@ -324,6 +339,7 @@ TEST_CASE("Processor exposes 16 aux stereo buses and routes enabled track 16 exc
     processor.prepareToPlay(8000.0, 256);
     auto sample = engine::makeSample("aux", "aux.wav", 8000.0, { std::vector<float>(512, 0.7f) });
     processor.engine().setSample(15, sample);
+    useMidiInput(processor, 15);
 
     const int totalChannels = processor.getTotalNumOutputChannels();
     REQUIRE(totalChannels == 4);
@@ -343,6 +359,7 @@ TEST_CASE("A note-off sent while bypassed releases the voice", "[processor][midi
     processor.prepareToPlay(8000.0, 256);
     auto sample = engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(4096, 0.8f) });
     processor.engine().setSample(0, sample);
+    useMidiInput(processor);
     auto* releaseParam = processor.apvts().getParameter(params::trackId(params::TrackParam::Release, 0));
     releaseParam->setValueNotifyingHost(releaseParam->convertTo0to1(0.01f));
 
@@ -359,4 +376,27 @@ TEST_CASE("A note-off sent while bypassed releases the voice", "[processor][midi
     midi.clear();
     processor.processBlock(audio, midi);
     CHECK(audio.getMagnitude(0, 0, 256) < 0.05f);
+}
+
+TEST_CASE("Track Mode parameter chooses between the step pattern and MIDI notes", "[processor][midi][mode]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 256);
+    processor.engine().setSample(0, engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(4096, 0.8f) }));
+    const auto modeId = params::trackId(params::TrackParam::Mode, 0);
+    CHECK(processor.apvts().getParameter(modeId)->getCurrentValueAsText() == "Auto/Sequence");
+
+    const auto renderNote = [&processor] {
+        juce::AudioBuffer<float> audio(2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+        processor.processBlock(audio, midi);
+        processor.engine().panic();
+        return audio.getMagnitude(0, 0, 256);
+    };
+
+    CHECK(renderNote() == 0.0f);
+    useMidiInput(processor);
+    CHECK(processor.apvts().getParameter(modeId)->getCurrentValueAsText() == "MIDI Input");
+    CHECK(renderNote() > 0.1f);
+    CHECK(processor.engine().trackSettings(0).mode == engine::TrackMode::MidiInput);
 }

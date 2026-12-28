@@ -48,7 +48,7 @@ public:
     void process(float* left, float* right, int numSamples, const Transport& transport,
                  const TrackOutputs& trackOutputs = {}) noexcept;
 
-    // MIDI [audio]
+    // MIDI [audio]. noteOn plays only the tracks in TrackMode::MidiInput on that channel.
     void noteOn(int channel1to16, int midiNote, float velocity) noexcept;
     void noteOff(int channel1to16, int midiNote) noexcept;
     void setSustain(int channel1to16, bool down) noexcept;
@@ -62,10 +62,15 @@ public:
     void stopTrack(int track) noexcept;
 
     // Transport [any]
+    // When the transport stops (host stop or setPlaying(false)), every sounding voice fades out.
     void setPlaying(bool playing) noexcept; // also arms host sync when true
+    void togglePlaying() noexcept;          // the Play button: toggles playing, or only the arm when following the host
     [[nodiscard]] bool isPlaying() const noexcept;
     void setHostSyncArmed(bool armed) noexcept;
     [[nodiscard]] bool isHostSyncArmed() const noexcept;
+    // On (plugin hosts): the pattern plays only while armed and the host transport is playing.
+    // Off (standalone, default): setPlaying(true) also runs the internal clock.
+    void setFollowHostTransport(bool follow) noexcept;
     [[nodiscard]] float displayBarPhase() const noexcept; // 0..1 per 4 quarter notes
     [[nodiscard]] double displayPpq() const noexcept;
     [[nodiscard]] double displayBpm() const noexcept;

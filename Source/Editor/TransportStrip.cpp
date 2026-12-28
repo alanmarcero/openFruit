@@ -8,7 +8,7 @@ namespace openfruit::editor {
 
 PlayButton::PlayButton() : PopupButton("Play"), palette_(getPalette(engine::Theme::CyberpunkNeon)) {
     setTitle("Play");
-    setTooltip("Start or pause the sequencer; play arms host transport sync");
+    setTooltip("Arm the sequencer: in a DAW the pattern plays while the DAW plays; standalone, start or pause it");
     setClickingTogglesState(false);
 }
 
@@ -90,8 +90,7 @@ TransportStrip::TransportStrip(OpenFruitAudioProcessor& processor, ParamRegistry
       outputKnob_("OUTPUT", "Output", "Output gain in decibels", true) {
 
     playBtn_.onClick = [this] {
-        auto& engine = processor_.engine();
-        engine.setPlaying(!engine.isPlaying());
+        processor_.engine().togglePlaying();
         updateFromParameters();
     };
     addAndMakeVisible(playBtn_);

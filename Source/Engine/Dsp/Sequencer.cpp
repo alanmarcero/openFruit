@@ -58,8 +58,8 @@ void Sequencer::schedule(const ScheduleContext& context,
         const int stepInPage = static_cast<int>((endStep % kStepsPerPage + kStepsPerPage) % kStepsPerPage);
         currentStepOut[static_cast<size_t>(trackIndex)] = stepInPage;
 
-        // Muted or solo-silenced tracks never trigger new hits or choke other tracks.
-        if (track.mute || (context.anySolo && !track.solo)) {
+        // Muted, solo-silenced and MIDI Input tracks never trigger new hits or choke other tracks.
+        if (track.mute || (context.anySolo && !track.solo) || track.mode == TrackMode::MidiInput) {
             continue;
         }
 

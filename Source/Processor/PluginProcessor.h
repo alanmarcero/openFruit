@@ -167,6 +167,7 @@ private:
         RawParameter release = nullptr;
         RawParameter targetKey = nullptr;
         RawParameter rootNote = nullptr;
+        RawParameter mode = nullptr;
     };
     struct SectionParameters {
         RawParameter page = nullptr;

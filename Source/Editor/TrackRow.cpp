@@ -405,10 +405,17 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
     levelKnob_.setAlpha(silenceNote.isEmpty() ? 1.0f : 0.4f);
     panKnob_.setAlpha(silenceNote.isEmpty() ? 1.0f : 0.4f);
 
+    auto padNote = silenceNote;
+    if (midiCc.valueFor(params::trackId(params::TrackParam::Mode, trackIdx_)) > 0.5f) {
+        const int channel = juce::roundToInt(midiCc.valueFor(params::trackId(params::TrackParam::MidiChannel, trackIdx_)));
+        padNote = "\nMIDI Input mode: MIDI notes on channel " + juce::String(channel)
+            + " play this track. The steps are ignored." + silenceNote;
+    }
+
     for (int s = 0; s < engine::kStepsPerPage; ++s) {
         auto& pad = *pads_[static_cast<size_t>(s)];
         pad.setStepData(engine.step(trackIdx_, shownPage_, s));
-        pad.setSilencedNote(silenceNote);
+        pad.setSilencedNote(padNote);
         pad.setSelected(isSelected_ && s == selectedStep_);
     }
 }

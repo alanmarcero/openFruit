@@ -22,6 +22,11 @@ namespace ofsuite = openfruit::suite;
 
 namespace {
 
+// Tracks start in Auto/Sequence mode, which ignores MIDI notes.
+void useMidiInput(OpenFruitAudioProcessor& processor, int track = 0) {
+    processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, track))->setValueNotifyingHost(1.0f);
+}
+
 juce::File writeTone(const juce::File& file, float amplitude) {
     file.deleteFile();
     juce::AudioBuffer<float> buffer(1, 2048);
@@ -436,6 +441,7 @@ TEST_CASE("openFruit mono buffer bounds safety chunks large blocks without OOB",
     const int n = GENERATE(128, 2048, 8192);
     OpenFruitAudioProcessor proc;
     proc.prepareToPlay(48000.0, 512);
+    useMidiInput(proc);
 
     juce::AudioBuffer<float> mono(1, n);
     juce::MidiBuffer midi;
@@ -463,6 +469,7 @@ TEST_CASE("openFruit undersized buffer with enabled aux buses renders main safel
 
     juce::AudioBuffer<float> twoCh(2, 256);
     juce::MidiBuffer midi;
+    useMidiInput(proc);
     midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(110)), 0);
     proc.processBlock(twoCh, midi);
     CHECK(twoCh.getMagnitude(0, 256) > 0.005f);
@@ -940,6 +947,7 @@ TEST_CASE("triggerPanic silences active voices and clears CC overrides on the ne
     processor.prepareToPlay(8000.0, 128);
     auto sample = engine::makeSample("hold", "hold.wav", 8000.0, { std::vector<float>(1024, 0.8f) });
     processor.engine().setSample(0, sample);
+    useMidiInput(processor);
 
     const auto muteId = params::trackId(params::TrackParam::Mute, 1);
     processor.midiCc().assignCc(muteId, 9);

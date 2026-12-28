@@ -140,7 +140,8 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
             raw(params::trackId(params::TrackParam::Sustain, i)),
             raw(params::trackId(params::TrackParam::Release, i)),
             raw(params::trackId(params::TrackParam::TargetKey, i)),
-            raw(params::trackId(params::TrackParam::RootNote, i))
+            raw(params::trackId(params::TrackParam::RootNote, i)),
+            raw(params::trackId(params::TrackParam::Mode, i))
         };
     }
 
@@ -167,6 +168,9 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
     const auto& kit = openfruit::engine::citrusKit();
     for (int i = 0; i < openfruit::engine::kMaxTracks; ++i)
         engine_.setSample(i, kit[static_cast<size_t>(i)]);
+    // In a plugin host the pattern runs only with the host transport. The standalone app has no host
+    // transport, so its Play button runs the internal clock.
+    engine_.setFollowHostTransport(wrapperType != wrapperType_Standalone && wrapperType != wrapperType_Undefined);
 
     (void)suite::StandaloneAudioBridge::instance();
     midiCc_.setLockCallbacks(
@@ -1247,6 +1251,7 @@ void OpenFruitAudioProcessor::syncParametersToEngine() {
         settings.releaseSeconds = value(p.release);
         settings.targetKey = std::clamp(juce::roundToInt(value(p.targetKey)) - 1, -1, 11);
         settings.rootNote = std::clamp(juce::roundToInt(value(p.rootNote)), -1, 127);
+        settings.mode = value(p.mode) > 0.5f ? engine::TrackMode::MidiInput : engine::TrackMode::Sequence;
         engine_.setTrackSettings(i, settings);
     }
 }

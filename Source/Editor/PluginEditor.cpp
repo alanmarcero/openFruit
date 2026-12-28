@@ -581,8 +581,7 @@ bool OpenFruitAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
         return false;
 
     if (key == juce::KeyPress::spaceKey) {
-        auto& engine = processor_.engine();
-        engine.setPlaying(!engine.isPlaying());
+        processor_.engine().togglePlaying();
         transportStrip_.updateFromParameters();
         return true;
     }

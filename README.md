@@ -8,7 +8,7 @@ A 16-track drum sampler and step sequencer plugin with four 16-step pattern page
 
 ## Features
 
-openFruit sequences up to 16 sample tracks across four 16-step pattern pages (`A`, `B`, `C`, `D`). Press Play (or Space) to start the internal clock; Play also arms host sync, so the sequencer follows the host transport from then on. The track count switches between 4, 8, 12 and 16 lanes.
+openFruit sequences up to 16 sample tracks across four 16-step pattern pages (`A`, `B`, `C`, `D`). In a DAW, Play (or Space) arms the sequencer and the pattern plays while the DAW transport plays. When the DAW stops, every sounding sample fades out. The standalone app has no DAW transport, so its Play button starts and pauses the internal clock. Each track has a Play mode: Auto/Sequence plays its step pattern and ignores MIDI notes, and MIDI Input plays the sample from MIDI notes on the track's MIDI channel and ignores the steps. The track count switches between 4, 8, 12 and 16 lanes.
 
 The editor is one window. A utility bar holds undo and redo, the A/B compare slots, the kit selector, the patch library, settings, MIDI panic and the colour theme. Under it, a transport strip shows the position as bar, beat and step with the tempo, and holds the pattern pages, Song and Follow, the groove controls, the track count and the master and output gain. The channel rack lists each track with mute, solo, level, pan, its sample (with a waveform thumbnail and the detected note) and its 16 pads. The inspector on the right edits the selected track or step.
 
@@ -41,7 +41,7 @@ A pad shows its velocity as a fill height, probability as a hatch with a percent
 | Transport strip | Pattern page, Song, Follow, Track count | Pages `A`-`D`, 4 / 8 / 12 / 16 tracks |
 | Groove and gain | Swing, Accent, Every, Human, Master, Output | Swing 0-50%, Accent 0-100% every 2-16 steps, Human 0-100%, Output -24.0 to +12.0 dB |
 | Song sections (x4) | Page, Bars, Fill | Pages `A`-`D`, 1-32 bars, Fill on/off |
-| Track tab (x16) | MIDI channel, Root note, Key tuning, Step rate, Pitch, Level, Pan, Drive, Nudge, Groove | Channels 1-16, root note tracking, `1/16` / `1/32` / `1/64`, -24 to +24 st, Drive 0-100%, Nudge -50% to +50%, Groove 0-50% |
+| Track tab (x16) | Play mode, MIDI channel, Root note, Key tuning, Step rate, Pitch, Level, Pan, Drive, Nudge, Groove | Auto/Sequence or MIDI Input, channels 1-16, root note tracking, `1/16` / `1/32` / `1/64`, -24 to +24 st, Drive 0-100%, Nudge -50% to +50%, Groove 0-50% |
 | Track tab filter and envelope | High-pass, Low-pass, Attack, Decay, Sustain, Release | HPF 20 Hz-2 kHz, LPF 20 Hz-20 kHz, Attack/Decay 0-10 s, Sustain 0-100%, Release 0-20 s |
 | Step tab | On, Velocity, Probability, Pitch, Timing, Ratchets, Choke group, Reverse, Start/End | Pitch -24 to +24 st, Timing -50% to +50%, 1-8 ratchets, choke groups 1-4 |
 

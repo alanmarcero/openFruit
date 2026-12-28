@@ -118,7 +118,7 @@ void ChannelRack::updatePlayheadAndMeters() {
 
     for (int i = 0; i < visibleTrackCount_; ++i) {
         int step = -1;
-        if (playing)
+        if (playing && engine.trackSettings(i).mode == openfruit::engine::TrackMode::Sequence)
             step = engine.currentStep(i);
         auto& row = *rows_[static_cast<size_t>(i)];
         row.updatePlayhead(step, playheadLive_);

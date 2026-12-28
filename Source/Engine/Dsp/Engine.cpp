@@ -35,6 +35,7 @@ struct AtomicTrackSettings {
     std::atomic<float> releaseSeconds { 0.0f };
     std::atomic<int> targetKey { -1 };
     std::atomic<int> rootNote { -1 };
+    std::atomic<int> mode { static_cast<int>(TrackMode::Sequence) };
 
     TrackSettings load() const noexcept {
         TrackSettings out;
@@ -56,6 +57,7 @@ struct AtomicTrackSettings {
         out.releaseSeconds = releaseSeconds.load(std::memory_order_relaxed);
         out.targetKey = targetKey.load(std::memory_order_relaxed);
         out.rootNote = rootNote.load(std::memory_order_relaxed);
+        out.mode = static_cast<TrackMode>(mode.load(std::memory_order_relaxed));
         return out;
     }
 };
@@ -127,7 +129,10 @@ struct Engine::Impl {
     std::atomic<bool> isPlaying { false };
     std::atomic<bool> hostSyncArmed { false };
     std::atomic<bool> manualStart { false };
+    std::atomic<bool> followHostTransport { false };
+    std::atomic<bool> lastHostPlaying { false };
     bool wasHostPlaying = false;
+    bool wasPlaying = false;
     double visualPpq = 0.0;
     double internalPpq = 0.0;
     std::atomic<float> displayBarPhase { 0.0f };
@@ -267,6 +272,7 @@ void Engine::reset() {
     impl_->updatePlayingSongPosition(0.0);
     impl_->manualStart.store(false, std::memory_order_relaxed);
     impl_->wasHostPlaying = false;
+    impl_->wasPlaying = false;
     impl_->sustainDown.fill(false);
     for (auto& held : impl_->sustainHeldNotes) {
         held.fill(false);
@@ -329,6 +335,38 @@ void Engine::process(float* left,
         settingsSnapshot[static_cast<size_t>(trackIdx)] = impl_->trackSettings[static_cast<size_t>(trackIdx)].load();
     }
 
+    if (impl_->manualStart.exchange(false, std::memory_order_acq_rel)) {
+        impl_->wasHostPlaying = transport.hostPlaying;
+    }
+    const bool hostJustStarted = (!impl_->wasHostPlaying && transport.hostPlaying);
+    const bool hostJustStopped = (impl_->wasHostPlaying && !transport.hostPlaying);
+    impl_->wasHostPlaying = transport.hostPlaying;
+    impl_->lastHostPlaying.store(transport.hostPlaying, std::memory_order_relaxed);
+
+    if (impl_->followHostTransport.load(std::memory_order_relaxed)) {
+        const bool armed = impl_->hostSyncArmed.load(std::memory_order_acquire);
+        impl_->isPlaying.store(armed && transport.hostPlaying, std::memory_order_release);
+    } else {
+        if (hostJustStopped) {
+            impl_->isPlaying.store(false, std::memory_order_release);
+        }
+        if (!hostJustStopped && hostJustStarted
+            && (impl_->isPlaying.load(std::memory_order_acquire)
+                || impl_->hostSyncArmed.load(std::memory_order_acquire))) {
+            impl_->isPlaying.store(true, std::memory_order_release);
+        }
+    }
+
+    const bool playing = impl_->isPlaying.load(std::memory_order_acquire);
+    // A stopped transport silences the plugin: sounding voices fade out (3 ms) instead of playing to
+    // their end. Auditions queued below start after the fade.
+    if ((impl_->wasPlaying && !playing) || hostJustStopped) {
+        for (auto& track : impl_->tracks) {
+            track.chokeAll();
+        }
+    }
+    impl_->wasPlaying = playing;
+
     int manualReadIdx = impl_->manualRead.load(std::memory_order_relaxed);
     const int manualWriteIdx = impl_->manualWrite.load(std::memory_order_acquire);
     while (manualReadIdx != manualWriteIdx) {
@@ -359,21 +397,6 @@ void Engine::process(float* left,
     }
     impl_->manualRead.store(manualReadIdx, std::memory_order_release);
 
-    if (impl_->manualStart.exchange(false, std::memory_order_acq_rel)) {
-        impl_->wasHostPlaying = transport.hostPlaying;
-    }
-    const bool hostJustStarted = (!impl_->wasHostPlaying && transport.hostPlaying);
-    const bool hostJustStopped = (impl_->wasHostPlaying && !transport.hostPlaying);
-    impl_->wasHostPlaying = transport.hostPlaying;
-
-    if (hostJustStopped) {
-        impl_->isPlaying.store(false, std::memory_order_release);
-    }
-    if (!hostJustStopped && hostJustStarted
-        && (impl_->isPlaying.load(std::memory_order_acquire) || impl_->hostSyncArmed.load(std::memory_order_acquire))) {
-        impl_->isPlaying.store(true, std::memory_order_release);
-    }
-
     const int activeTracks = impl_->trackCount.load(std::memory_order_relaxed);
     bool anySolo = false;
     for (int trackIdx = 0; trackIdx < activeTracks; ++trackIdx) {
@@ -383,7 +406,6 @@ void Engine::process(float* left,
         }
     }
 
-    const bool playing = impl_->isPlaying.load(std::memory_order_acquire);
     const double quarterNotesPerSample = effectiveBpm / (impl_->sampleRate * 60.0);
     double ppqEnd = 0.0;
 
@@ -558,7 +580,7 @@ void Engine::noteOn(int channel1to16, int midiNote, float velocity) noexcept {
 
     for (int trackIdx = 0; trackIdx < activeTracks; ++trackIdx) {
         const TrackSettings cfg = impl_->trackSettings[static_cast<size_t>(trackIdx)].load();
-        if (cfg.midiChannel != channel1to16) {
+        if (cfg.midiChannel != channel1to16 || cfg.mode != TrackMode::MidiInput) {
             continue;
         }
         const SampleData* samplePtr = impl_->liveSampleForTrack(trackIdx);
@@ -666,8 +688,22 @@ void Engine::stopTrack(int track) noexcept {
 
 void Engine::setPlaying(bool playing) noexcept {
     impl_->manualStart.store(playing, std::memory_order_release);
-    impl_->isPlaying.store(playing, std::memory_order_release);
+    const bool hostGate = !impl_->followHostTransport.load(std::memory_order_relaxed)
+        || impl_->lastHostPlaying.load(std::memory_order_relaxed);
+    impl_->isPlaying.store(playing && hostGate, std::memory_order_release);
     impl_->hostSyncArmed.store(playing, std::memory_order_release);
+}
+
+void Engine::togglePlaying() noexcept {
+    if (impl_->followHostTransport.load(std::memory_order_relaxed)) {
+        setPlaying(!isHostSyncArmed());
+        return;
+    }
+    setPlaying(!isPlaying());
+}
+
+void Engine::setFollowHostTransport(bool follow) noexcept {
+    impl_->followHostTransport.store(follow, std::memory_order_relaxed);
 }
 
 bool Engine::isPlaying() const noexcept {
@@ -811,6 +847,7 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
     dst.releaseSeconds.store(std::clamp(safeRelease, 0.0f, 20.0f), std::memory_order_relaxed);
     dst.targetKey.store(std::clamp(settings.targetKey, -1, 11), std::memory_order_relaxed);
     dst.rootNote.store(std::clamp(settings.rootNote, -1, 127), std::memory_order_relaxed);
+    dst.mode.store(std::clamp(static_cast<int>(settings.mode), 0, 1), std::memory_order_relaxed);
 }
 
 TrackSettings Engine::trackSettings(int track) const noexcept {

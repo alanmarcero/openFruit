@@ -89,6 +89,17 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     trackWaveform_.setTooltip("Waveform and detected pitch for the selected track");
     trackPage_.addAndMakeVisible(trackWaveform_);
 
+    modeLabel_.setText("PLAY", juce::dontSendNotification);
+    modeLabel_.setFont(fonts_->label(10.5f));
+    modeLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackPage_.addAndMakeVisible(modeLabel_);
+
+    modeSeg_.configure({ "Auto/Sequence", "MIDI Input" },
+                       { "Auto/Sequence mode", "MIDI Input mode" },
+                       { "Play this track's step pattern while the DAW plays. MIDI notes are ignored.",
+                         "Play this track from MIDI notes on its MIDI channel. The step pattern is ignored." });
+    trackPage_.addAndMakeVisible(modeSeg_);
+
     midiChLabel_.setText("MIDI", juce::dontSendNotification);
     midiChLabel_.setFont(fonts_->label(10.5f));
     midiChLabel_.setJustificationType(juce::Justification::centredLeft);
@@ -302,6 +313,7 @@ InspectorPanel::~InspectorPanel() {
     registry_.unregisterControl(&keyBox_);
     registry_.unregisterControl(&rootBox_);
     registry_.unregisterControl(&stepRateSeg_);
+    registry_.unregisterControl(&modeSeg_);
 }
 
 void InspectorPanel::setPalette(const Palette& palette) {
@@ -312,6 +324,8 @@ void InspectorPanel::setPalette(const Palette& palette) {
     trackIndexBadge_.setColour(juce::Label::textColourId, palette.accentPrimary);
     trackSampleLabel_.setColour(juce::Label::textColourId, palette.text);
     midiChLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    modeLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    modeSeg_.setAccentColour(palette.accentPrimary);
     keyLabel_.setColour(juce::Label::textColourId, palette.textDim);
     rootLabel_.setColour(juce::Label::textColourId, palette.textDim);
     stepRateSeg_.setAccentColour(palette.accentPrimary);
@@ -410,6 +424,10 @@ void InspectorPanel::bindTrackControls() {
     const int timingVal = juce::jlimit(0, 2, juce::roundToInt(processor_.midiCc().valueFor(timingParamId)));
     stepRateSeg_.setSelectedIndex(timingVal, juce::dontSendNotification);
 
+    const auto modeParamId = params::trackId(params::TrackParam::Mode, trackIdx_);
+    modeSeg_.bindChoiceParameter(processor_, modeParamId, &registry_);
+    modeSeg_.setSelectedIndex(juce::roundToInt(processor_.midiCc().valueFor(modeParamId)), juce::dontSendNotification);
+
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
         const auto& spec = kTrackKnobSpecs[i];
         const auto paramId = params::trackId(spec.param, trackIdx_);
@@ -463,6 +481,9 @@ void InspectorPanel::refreshTrackView() {
         0, 2,
         juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::Timing, trackIdx_))));
     stepRateSeg_.setSelectedIndex(timingVal, juce::dontSendNotification);
+    modeSeg_.setSelectedIndex(
+        juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::Mode, trackIdx_))),
+        juce::dontSendNotification);
 }
 
 void InspectorPanel::refreshStepView() {
@@ -607,10 +628,17 @@ void InspectorPanel::resized() {
         trackSampleLabel_.setBounds(hdr);
 
         tArea.removeFromTop(8);
-        const int waveH = juce::jlimit(74, 146, (tArea.getHeight() - 36) / 4);
+        // The waveform gives up height first so the three control rows (114 px) and the knob grid
+        // (3 rows of at least 64 px, 4 px apart) fit.
+        const int waveH = juce::jlimit(40, 146, juce::jmin((tArea.getHeight() - 70) / 4, tArea.getHeight() - 314));
         trackWaveform_.setBounds(tArea.removeFromTop(waveH));
 
         tArea.removeFromTop(8);
+        auto modeRow = tArea.removeFromTop(28);
+        modeLabel_.setBounds(modeRow.removeFromLeft(34));
+        modeSeg_.setBounds(modeRow);
+
+        tArea.removeFromTop(6);
         auto routeRow = tArea.removeFromTop(28);
         midiChLabel_.setBounds(routeRow.removeFromLeft(34));
         midiChBox_.setBounds(routeRow.removeFromLeft(86));

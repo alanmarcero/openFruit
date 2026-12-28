@@ -51,6 +51,13 @@ std::vector<float> renderSingleBlock(Engine& engine, int numSamples, double bpm,
     return left;
 }
 
+// Tracks start in Auto/Sequence mode, which ignores MIDI notes.
+void useMidiInput(Engine& engine, int track = 0) {
+    auto cfg = engine.trackSettings(track);
+    cfg.mode = TrackMode::MidiInput;
+    engine.setTrackSettings(track, cfg);
+}
+
 } // namespace
 
 TEST_CASE("Engine default 8 tracks, track count snapping, and MIDI channel routing", "[Engine]") {
@@ -341,6 +348,7 @@ TEST_CASE("Engine applies output dB, smooths volume/gain ramps, and stays transp
         }
 
         engine.setSample(0, makeConstantSample(44100.0, 4096, 0.5f));
+        useMidiInput(engine);
         engine.noteOn(1, 48, 1.0f);
 
         std::ranges::fill(left, 0.0f);
@@ -441,6 +449,8 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     engine.prepare(48000.0, 512);
     engine.setSample(0, makeConstantSample(48000.0, 2000, 0.5f));
     engine.setSample(1, makeConstantSample(48000.0, 2000, 0.5f));
+    useMidiInput(engine, 0);
+    useMidiInput(engine, 1);
 
     auto ch5Cfg = engine.trackSettings(1);
     ch5Cfg.midiChannel = 5;
@@ -530,6 +540,111 @@ TEST_CASE("Engine play/pause button and host transport sync rules", "[Engine][tr
     engine.setPlaying(false);
     REQUIRE_FALSE(engine.isPlaying());
     REQUIRE_FALSE(engine.isHostSyncArmed());
+}
+
+TEST_CASE("Engine fades sounding voices when the transport stops", "[Engine][transport]") {
+    constexpr int kFadeBlock = 2048; // longer than the choke fade and the voice's shadow tail
+    const auto isSilent = [](const std::vector<float>& block) {
+        return std::ranges::all_of(block, [](float s) { return s == 0.0f; });
+    };
+    const auto startSequencedHit = [](Engine& engine) {
+        engine.prepare(44100.0, kFadeBlock);
+        engine.setSample(0, makeConstantSample(44100.0, 44100, 0.6f));
+        StepData step;
+        step.active = true;
+        engine.setStep(0, Page::A, 0, step);
+        engine.setPlaying(true);
+        const auto started = renderSingleBlock(engine, 256, 120.0, 0.0, true);
+        REQUIRE(started[255] > 0.2f);
+    };
+
+    SECTION("host stops") {
+        Engine engine;
+        startSequencedHit(engine);
+        const auto stopped = renderSingleBlock(engine, kFadeBlock, 120.0, 0.0, false);
+        CHECK(stopped.front() > 0.0f); // a fade, not a cut
+        CHECK(stopped.back() == 0.0f);
+        CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, false)));
+    }
+
+    SECTION("Play button pauses") {
+        Engine engine;
+        startSequencedHit(engine);
+        engine.setPlaying(false);
+        const auto paused = renderSingleBlock(engine, kFadeBlock, 120.0, 0.1, true);
+        CHECK(paused.back() == 0.0f);
+    }
+
+    SECTION("MIDI Input voice when the host stops") {
+        Engine engine;
+        engine.prepare(44100.0, kFadeBlock);
+        engine.setSample(0, makeConstantSample(44100.0, 44100, 0.6f));
+        useMidiInput(engine);
+        renderSingleBlock(engine, 256, 120.0, 0.0, true);
+        engine.noteOn(1, 48, 1.0f);
+        CHECK(renderSingleBlock(engine, 256, 120.0, 0.1, true)[255] > 0.2f);
+        CHECK(renderSingleBlock(engine, kFadeBlock, 120.0, 0.2, false).back() == 0.0f);
+
+        // With the host already stopped, live MIDI notes still play.
+        engine.noteOn(1, 48, 1.0f);
+        CHECK(renderSingleBlock(engine, 256, 120.0, 0.2, false)[255] > 0.2f);
+    }
+}
+
+TEST_CASE("Engine following the host plays the pattern only while armed and the host plays", "[Engine][transport]") {
+    const auto isSilent = [](const std::vector<float>& block) {
+        return std::ranges::all_of(block, [](float s) { return s == 0.0f; });
+    };
+    Engine engine;
+    engine.prepare(44100.0, 512);
+    engine.setFollowHostTransport(true);
+    engine.setSample(0, makeConstantSample(44100.0, 1000, 0.6f));
+    StepData step;
+    step.active = true;
+    engine.setStep(0, Page::A, 0, step);
+
+    // The Play button only arms while the host is stopped.
+    engine.togglePlaying();
+    CHECK(engine.isHostSyncArmed());
+    CHECK_FALSE(engine.isPlaying());
+    CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, false)));
+    CHECK_FALSE(engine.isPlaying());
+
+    CHECK(renderSingleBlock(engine, 256, 120.0, 0.0, true)[0] > 0.2f);
+    CHECK(engine.isPlaying());
+
+    renderSingleBlock(engine, 256, 120.0, 0.1, false);
+    CHECK_FALSE(engine.isPlaying());
+    CHECK(engine.isHostSyncArmed());
+
+    // Pressing Play again disarms, and the host transport alone plays nothing.
+    engine.togglePlaying();
+    CHECK_FALSE(engine.isHostSyncArmed());
+    CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, true)));
+    CHECK_FALSE(engine.isPlaying());
+}
+
+TEST_CASE("Engine track modes: Auto/Sequence ignores MIDI notes, MIDI Input ignores steps", "[Engine][mode]") {
+    const auto isSilent = [](const std::vector<float>& block) {
+        return std::ranges::all_of(block, [](float s) { return s == 0.0f; });
+    };
+    Engine engine;
+    engine.prepare(44100.0, 512);
+    engine.setSample(0, makeConstantSample(44100.0, 4000, 0.6f));
+    StepData step;
+    step.active = true;
+    engine.setStep(0, Page::A, 0, step);
+    REQUIRE(engine.trackSettings(0).mode == TrackMode::Sequence);
+
+    engine.noteOn(1, 48, 1.0f);
+    CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, false)));
+
+    useMidiInput(engine);
+    engine.setPlaying(true);
+    CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, true)));
+
+    engine.noteOn(1, 48, 1.0f);
+    CHECK(renderSingleBlock(engine, 256, 120.0, 0.1, true)[0] > 0.2f);
 }
 
 TEST_CASE("Engine clock tracks host bar, continues internal clock across pause, and reports displayBpm", "[Engine][clock]") {
@@ -761,6 +876,7 @@ TEST_CASE("Engine muted, solo-silenced, and hidden tracks never trigger or choke
     Engine advanceEngine;
     advanceEngine.prepare(sr, 2048);
     advanceEngine.setSample(0, makeConstantSample(sr, 1000, 0.5f));
+    useMidiInput(advanceEngine);
     advanceEngine.noteOn(1, 48, 1.0f);
     const auto preMute = renderSingleBlock(advanceEngine, 200, 120.0, 0.0, false);
     REQUIRE(preMute[0] > 0.2f);
@@ -785,6 +901,8 @@ TEST_CASE("Engine multi-out TrackOutputs renders aux track only into aux buffer 
     engine.prepare(sr, frames);
     engine.setSample(0, makeConstantSample(sr, 1024, 0.6f));
     engine.setSample(1, makeConstantSample(sr, 1024, 0.6f));
+    useMidiInput(engine, 0);
+    useMidiInput(engine, 1);
 
     engine.noteOn(1, 48, 1.0f);
     engine.noteOn(2, 48, 1.0f);
@@ -835,6 +953,7 @@ TEST_CASE("Engine garbage retirement frees a replaced sample only after the audi
     const std::weak_ptr<const SampleData> weakPlaying = playingSample;
     engine.setSample(0, playingSample);
     playingSample.reset();
+    useMidiInput(engine);
     engine.noteOn(1, 48, 1.0f);
     renderSingleBlock(engine, 256, 120.0, 0.0, false);
 
@@ -853,6 +972,7 @@ TEST_CASE("Engine trackLevel rises on note onset and decays across silent blocks
     Engine engine;
     engine.prepare(48000.0, 512);
     engine.setSample(0, makeConstantSample(48000.0, 256, 0.8f));
+    useMidiInput(engine);
     engine.noteOn(1, 48, 1.0f);
 
     renderSingleBlock(engine, 256, 120.0, 0.0, false);
@@ -870,6 +990,7 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
     Engine engine;
     engine.prepare(sr, 256);
     engine.setSample(0, makeConstantSample(sr, 48000, 0.8f));
+    useMidiInput(engine);
     engine.noteOn(1, 48, 1.0f);
 
     std::atomic<bool> startRendering { false };
@@ -880,12 +1001,14 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
             const float db = (iter % 2 == 0) ? -6.0f : 6.0f;
             engine.setOutputDb(db);
             TrackSettings cfg;
+            cfg.mode = TrackMode::MidiInput;
             cfg.volume = (iter % 2 == 0) ? 0.5f : 1.0f;
             cfg.lowPassHz = (iter % 2 == 0) ? 2000.0f : 12000.0f;
             engine.setTrackSettings(0, cfg);
         }
         engine.setOutputDb(-12.0f);
         TrackSettings finalCfg;
+        finalCfg.mode = TrackMode::MidiInput;
         finalCfg.volume = 0.25f;
         engine.setTrackSettings(0, finalCfg);
     });
@@ -995,6 +1118,7 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         Engine engine;
         engine.prepare(sr, 4096);
         engine.setSample(0, makeTonedSample(d5Plus25Hz, 48, 25.0f, false));
+        useMidiInput(engine);
         auto cfg = engine.trackSettings(0);
         cfg.targetKey = 5;
         engine.setTrackSettings(0, cfg);
@@ -1021,6 +1145,7 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         Engine engine;
         engine.prepare(sr, 4096);
         engine.setSample(0, makeTonedSample(d5Plus25Hz, 74, 25.0f, true));
+        useMidiInput(engine);
         auto cfg = engine.trackSettings(0);
         cfg.targetKey = 0; // must not offset MIDI noteOn
         engine.setTrackSettings(0, cfg);
@@ -1065,6 +1190,7 @@ TEST_CASE("Engine plays Auto-root samples at their natural pitch in octave 3", "
         sample->tone.midiNote = detectedNote;
         sample->tone.hasClearTone = clear;
         engine.setSample(0, sample);
+        useMidiInput(engine);
         engine.noteOn(1, key, 1.0f);
         return upwardCrossings(renderSingleBlock(engine, 4096, 120.0, 0.0, false));
     };

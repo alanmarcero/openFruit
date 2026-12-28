@@ -1618,3 +1618,25 @@ TEST_CASE("Stepping a slot loads the next sample in its folder with its filters"
     processor.setSampleFolder(previousFolder);
     dir.deleteRecursively();
 }
+
+TEST_CASE("Inspector Play mode switches the selected track between Auto/Sequence and MIDI Input", "[editor][mode]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    editor->setSize(1280, 800);
+    editor->refresh();
+
+    const auto* mode = processor.apvts().getRawParameterValue(
+        openfruit::params::trackId(openfruit::params::TrackParam::Mode, 0));
+    REQUIRE(mode->load() == 0.0f);
+
+    auto* midiButton = findButton(*editor, "MIDI Input");
+    REQUIRE(midiButton != nullptr);
+    click(*midiButton);
+    CHECK(mode->load() == 1.0f);
+
+    auto* sequenceButton = findButton(*editor, "Auto/Sequence");
+    REQUIRE(sequenceButton != nullptr);
+    click(*sequenceButton);
+    CHECK(mode->load() == 0.0f);
+}

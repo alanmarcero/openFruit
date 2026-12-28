@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.2.0
+
+- openFruit stops sounding when the DAW stops. Samples that were playing fade out over 3 ms instead of playing to their end. Pausing with openFruit's Play button does the same.
+- In a DAW, the pattern plays only while the DAW transport plays. openFruit's Play button (and Space) arms or disarms the sequencer and no longer runs a free clock while the DAW is stopped. The standalone app keeps its own clock.
+- Each track has a Play mode in the inspector's Track tab (also the 	rack_mode_<n> parameter). Auto/Sequence (the default) plays the step pattern and ignores MIDI notes. MIDI Input plays the sample from MIDI notes on the track's MIDI channel and ignores the steps, which are dimmed in the rack. Sessions that played tracks from MIDI notes need those tracks set to MIDI Input.
+
 ## v2.1.0
 
 - The sample browser remembers where you were. A Folders menu lists pinned and recent folders, the subfolders of the current folder and common places, Up and Back buttons (Alt+Up, Alt+Left) move between folders, and the sort order, Autoplay and the new Level match setting persist between sessions. The folder bar shows the end of a long path and how many samples match.

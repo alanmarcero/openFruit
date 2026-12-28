@@ -42,12 +42,12 @@ private:
 
 } // namespace
 
-TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key and root", "[processor][parameters]") {
+TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key, root and mode", "[processor][parameters]") {
     ParameterTestProcessor processor;
     juce::AudioProcessorValueTreeState state(processor, nullptr, "Parameters", openfruit::params::createParameterLayout());
 
     const auto& params = processor.getParameters();
-    REQUIRE(params.size() == 310);
+    REQUIRE(params.size() == 326);
 
     const auto idAt = [&params](int index) {
         return dynamic_cast<juce::RangedAudioParameter*>(params[index])->getParameterID();
@@ -72,6 +72,8 @@ TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key and 
     CHECK(idAt(279) == "track_root_0");
     CHECK(idAt(308) == "track_key_15");
     CHECK(idAt(309) == "track_root_15");
+    CHECK(idAt(310) == "track_mode_0");
+    CHECK(idAt(325) == "track_mode_15");
 
     juce::StringArray badVersions;
     std::ranges::for_each(params, [&badVersions](juce::AudioProcessorParameter* param) {

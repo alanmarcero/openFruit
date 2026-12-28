@@ -75,6 +75,8 @@ private:
     MenuTextButton nextTrackBtn_ { ">" };
     MenuTextButton browseBtn_ { "Browse..." };
     WaveformView trackWaveform_;
+    juce::Label modeLabel_;
+    SegmentedControl modeSeg_;
     juce::Label midiChLabel_;
     LockableComboBox midiChBox_;
     std::unique_ptr<juce::ParameterAttachment> midiChAttachment_;

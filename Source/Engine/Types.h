@@ -28,6 +28,9 @@ enum class StepRate : int { Sixteenth = 0, ThirtySecond = 1, SixtyFourth = 2 };
 
 inline constexpr std::array<double, 3> kStepsPerQuarter { 4.0, 8.0, 16.0 };
 
+// What plays a track: its step pattern (with the transport), or MIDI notes on its MIDI channel.
+enum class TrackMode : int { Sequence = 0, MidiInput = 1 };
+
 enum class Theme : int { CyberpunkNeon = 0, FruityClassic = 1, SynthwaveOutrun = 2, AcidMatrix = 3 };
 
 inline constexpr std::array<const char*, 4> kThemeNames { "Cyberpunk Neon", "Fruity Classic", "Synthwave Outrun",
@@ -116,6 +119,7 @@ struct TrackSettings {
     float releaseSeconds = 0.0f;
     int targetKey = -1; // -1 = off, 0..11 = C..B
     int rootNote = -1;  // -1 = auto (detected note moved into octave 3 if clear, else C3), 0..127 = manual MIDI root
+    TrackMode mode = TrackMode::Sequence;
 };
 
 struct GrooveSettings {

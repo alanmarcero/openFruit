@@ -35,7 +35,8 @@ enum class TrackParam {
     Sustain,     // track_sustain_<i>   0..100 %
     Release,     // track_release_<i>   0..20 s
     TargetKey,   // track_key_<i>       Choice Off, C..B
-    RootNote     // track_root_<i>      Int -1 (Auto)..127
+    RootNote,    // track_root_<i>      Int -1 (Auto)..127
+    Mode         // track_mode_<i>      Choice Auto/Sequence, MIDI Input
 };
 
 enum class SectionParam {
