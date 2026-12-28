@@ -80,7 +80,7 @@ private:
 
     engine::Page shownPage_ = engine::Page::A;
     bool playheadLive_ = true;
-    int trackCount_ = 8;
+    int trackCount_ = 4;
     bool songMode_ = false;
 };
 

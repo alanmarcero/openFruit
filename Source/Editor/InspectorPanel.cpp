@@ -55,26 +55,21 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     trackPage_.addAndMakeVisible(trackIndexBadge_);
 
     trackSampleLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackSampleLabel_.setBorderSize(juce::BorderSize<int>(0, 7, 0, 7));
     trackSampleLabel_.setFont(fonts_->label(13.0f));
     trackPage_.addAndMakeVisible(trackSampleLabel_);
 
-    prevTrackBtn_.setTitle("Previous track");
-    prevTrackBtn_.setTooltip("Select previous track");
-    prevTrackBtn_.getProperties().set(prop::kSmallButton, true);
-    prevTrackBtn_.onClick = [this] {
-        if (onStepTrack)
-            onStepTrack((trackIdx_ - 1 + visibleTrackCount_) % visibleTrackCount_);
+    prevSampleBtn_.onClick = [this] {
+        if (onStepSample)
+            onStepSample(trackIdx_, -1);
     };
-    trackPage_.addAndMakeVisible(prevTrackBtn_);
+    trackPage_.addAndMakeVisible(prevSampleBtn_);
 
-    nextTrackBtn_.setTitle("Next track");
-    nextTrackBtn_.setTooltip("Select next track");
-    nextTrackBtn_.getProperties().set(prop::kSmallButton, true);
-    nextTrackBtn_.onClick = [this] {
-        if (onStepTrack)
-            onStepTrack((trackIdx_ + 1) % visibleTrackCount_);
+    nextSampleBtn_.onClick = [this] {
+        if (onStepSample)
+            onStepSample(trackIdx_, 1);
     };
-    trackPage_.addAndMakeVisible(nextTrackBtn_);
+    trackPage_.addAndMakeVisible(nextSampleBtn_);
 
     browseBtn_.setTitle("Browse");
     browseBtn_.setTooltip("Choose a sample for this track");
@@ -322,7 +317,11 @@ void InspectorPanel::setPalette(const Palette& palette) {
     trackIndexBadge_.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
     trackIndexBadge_.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
     trackIndexBadge_.setColour(juce::Label::textColourId, palette.accentPrimary);
+    prevSampleBtn_.setPalette(palette);
+    trackSampleLabel_.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+    trackSampleLabel_.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
     trackSampleLabel_.setColour(juce::Label::textColourId, palette.text);
+    nextSampleBtn_.setPalette(palette);
     midiChLabel_.setColour(juce::Label::textColourId, palette.textDim);
     modeLabel_.setColour(juce::Label::textColourId, palette.textDim);
     modeSeg_.setAccentColour(palette.accentPrimary);
@@ -559,11 +558,16 @@ void InspectorPanel::paint(juce::Graphics& g) {
     g.drawRoundedRectangle(card.reduced(0.5f), 8.0f, 1.0f);
 
     if (trackPage_.isVisible()) {
-        const auto badge = trackIndexBadge_.getBoundsInParent().translated(trackPage_.getX(), trackPage_.getY()).toFloat();
-        g.setColour(palette_.surfaceWell);
-        g.fillRoundedRectangle(badge, 5.0f);
-        g.setColour(palette_.panelEdge);
-        g.drawRoundedRectangle(badge.reduced(0.5f), 5.0f, 1.0f);
+        const auto drawWell = [&](const juce::Component& target, juce::Colour edge) {
+            const auto well = target.getBoundsInParent().translated(trackPage_.getX(), trackPage_.getY()).toFloat();
+            g.setColour(palette_.surfaceWell);
+            g.fillRoundedRectangle(well, 5.0f);
+            g.setColour(edge);
+            g.drawRoundedRectangle(well.reduced(0.5f), 5.0f, 1.0f);
+        };
+        const bool sampleMissing = trackWaveform_.isMissing();
+        drawWell(trackIndexBadge_, palette_.panelEdge);
+        drawWell(trackSampleLabel_, sampleMissing ? palette_.danger : palette_.panelEdge);
     }
 }
 
@@ -617,14 +621,14 @@ void InspectorPanel::resized() {
     {
         auto tArea = trackPage_.getLocalBounds();
         auto hdr = tArea.removeFromTop(28);
-        trackIndexBadge_.setBounds(hdr.removeFromLeft(28).reduced(0, 2));
+        trackIndexBadge_.setBounds(hdr.removeFromLeft(26).reduced(0, 2));
         hdr.removeFromLeft(6);
-        browseBtn_.setBounds(hdr.removeFromRight(72));
-        hdr.removeFromRight(4);
-        nextTrackBtn_.setBounds(hdr.removeFromRight(26));
-        hdr.removeFromRight(2);
-        prevTrackBtn_.setBounds(hdr.removeFromRight(26));
-        hdr.removeFromRight(6);
+        prevSampleBtn_.setBounds(hdr.removeFromLeft(24));
+        hdr.removeFromLeft(3);
+        browseBtn_.setBounds(hdr.removeFromRight(74));
+        hdr.removeFromRight(5);
+        nextSampleBtn_.setBounds(hdr.removeFromRight(24));
+        hdr.removeFromRight(3);
         trackSampleLabel_.setBounds(hdr);
 
         tArea.removeFromTop(8);

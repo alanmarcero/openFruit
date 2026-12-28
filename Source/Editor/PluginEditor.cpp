@@ -125,7 +125,7 @@ OpenFruitAudioProcessorEditor::OpenFruitAudioProcessorEditor(OpenFruitAudioProce
         showPatternMenu(target, page, trackIdx, 1);
     };
 
-    inspectorPanel_.onStepTrack = [this](int trackIdx) { selectTrack(trackIdx); };
+    inspectorPanel_.onStepSample = [this](int trackIdx, int delta) { stepTrackSample(trackIdx, delta); };
     inspectorPanel_.onBrowseTrack = [this](int trackIdx) { channelRack_.openSampleBrowser(trackIdx); };
     inspectorPanel_.onSampleLoaded = channelRack_.onSampleLoaded;
     inspectorPanel_.onTabChanged = [this](InspectorPanel::Tab tab) {
@@ -214,6 +214,17 @@ void OpenFruitAudioProcessorEditor::selectTrack(int trackIdx) {
     processor_.sessionState().setProperty(session::kSelectedTrack, selectedTrack_, nullptr);
     channelRack_.setSelectedTrack(selectedTrack_);
     inspectorPanel_.setTarget(selectedTrack_, transportStrip_.shownPage(), selectedStep_, count);
+}
+
+void OpenFruitAudioProcessorEditor::stepTrackSample(int trackIdx, int delta) {
+    selectTrack(trackIdx);
+    if (!processor_.stepSlotSample(selectedTrack_, delta))
+        return;
+    processor_.engine().stopTrack(selectedTrack_);
+    processor_.engine().triggerTrack(selectedTrack_);
+    channelRack_.updateFromEngine();
+    inspectorPanel_.refreshFromState();
+    utilityBar_.updateFromEngine();
 }
 
 void OpenFruitAudioProcessorEditor::selectStep(int trackIdx, int stepIdx) {
@@ -594,6 +605,20 @@ bool OpenFruitAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
     if (key.isKeyCode(juce::KeyPress::downKey)) {
         selectTrack(selectedTrack_ + 1);
         return true;
+    }
+
+    const bool overlayOpen = channelRack_.activeBrowser() != nullptr || presetBrowser_.isVisible()
+        || (patchBrowser_ != nullptr && patchBrowser_->isVisible())
+        || (settingsDialog_ != nullptr && settingsDialog_->isVisible());
+    if (!overlayOpen && !key.getModifiers().isAnyModifierKeyDown()) {
+        if (key.isKeyCode(juce::KeyPress::leftKey)) {
+            stepTrackSample(selectedTrack_, -1);
+            return true;
+        }
+        if (key.isKeyCode(juce::KeyPress::rightKey)) {
+            stepTrackSample(selectedTrack_, 1);
+            return true;
+        }
     }
 
     if (processor_.undo().keyPressed(key)) {

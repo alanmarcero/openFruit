@@ -35,7 +35,7 @@ struct AtomicTrackSettings {
     std::atomic<float> releaseSeconds { 0.0f };
     std::atomic<int> targetKey { -1 };
     std::atomic<int> rootNote { -1 };
-    std::atomic<int> mode { static_cast<int>(TrackMode::Sequence) };
+    std::atomic<int> mode { static_cast<int>(TrackMode::MidiInput) };
 
     TrackSettings load() const noexcept {
         TrackSettings out;
@@ -115,7 +115,7 @@ struct Engine::Impl {
     dsp::Sequencer sequencer;
     dsp::MasterBus masterBus;
 
-    std::atomic<int> trackCount { 8 };
+    std::atomic<int> trackCount { 4 };
     std::atomic<int> activePage { 0 };
     std::atomic<float> swing { 0.0f };
     std::atomic<float> accentAmount { 0.0f };

@@ -51,6 +51,7 @@ private:
     void toggleExtendedSettings();
     void updateHoverInfo();
     void syncUiAfterStateChange();
+    void stepTrackSample(int trackIdx, int delta);
 
     OpenFruitAudioProcessor& processor_;
     ParamRegistry registry_;

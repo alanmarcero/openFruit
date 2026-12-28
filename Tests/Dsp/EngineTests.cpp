@@ -51,19 +51,30 @@ std::vector<float> renderSingleBlock(Engine& engine, int numSamples, double bpm,
     return left;
 }
 
-// Tracks start in Auto/Sequence mode, which ignores MIDI notes.
+// Tracks start in MIDI Input mode; sequencer tests opt into Auto/Sequence.
 void useMidiInput(Engine& engine, int track = 0) {
     auto cfg = engine.trackSettings(track);
     cfg.mode = TrackMode::MidiInput;
     engine.setTrackSettings(track, cfg);
 }
 
+void useSequence(Engine& engine, int track = 0) {
+    auto cfg = engine.trackSettings(track);
+    cfg.mode = TrackMode::Sequence;
+    engine.setTrackSettings(track, cfg);
+}
+
 } // namespace
 
-TEST_CASE("Engine default 8 tracks, track count snapping, and MIDI channel routing", "[Engine]") {
+TEST_CASE("Engine default 4 tracks, MIDI Input mode, track count snapping, and MIDI channel routing", "[Engine]") {
     Engine engine;
     engine.prepare(44100.0, 512);
 
+    REQUIRE(engine.trackCount() == 4);
+    REQUIRE(engine.trackSettings(0).mode == TrackMode::MidiInput);
+    REQUIRE(engine.trackSettings(3).mode == TrackMode::MidiInput);
+    REQUIRE(engine.trackSettings(15).mode == TrackMode::MidiInput);
+    engine.setTrackCount(8);
     REQUIRE(engine.trackCount() == 8);
     engine.setTrackCount(4);
     REQUIRE(engine.trackCount() == 4);
@@ -124,6 +135,7 @@ TEST_CASE("Engine pages, step editing, and setStep sanitization", "[Engine]") {
 TEST_CASE("Engine schedules ratchet offsets at 0, 1500, 3000, 4500 at 120 BPM 48 kHz", "[Engine][sequencer]") {
     Engine engine;
     engine.prepare(48000.0, 8192);
+    useSequence(engine);
     engine.setSample(0, makeConstantSample(48000.0, 1, 1.0f));
 
     StepData step;
@@ -145,6 +157,7 @@ TEST_CASE("Engine applies deterministic step probability and timing offset", "[E
     const auto renderStep = [](float probability, float offset) {
         Engine engine;
         engine.prepare(48000.0, 8192);
+        useSequence(engine);
         engine.setSample(0, makeConstantSample(48000.0, 1, 1.0f));
         StepData step;
         step.active = true;
@@ -165,6 +178,7 @@ TEST_CASE("Engine applies deterministic step probability and timing offset", "[E
 TEST_CASE("Engine host swing delays odd steps from 6000 to 9000", "[Engine][sequencer]") {
     Engine engine;
     engine.prepare(48000.0, 12000);
+    useSequence(engine);
     engine.setSample(0, makeConstantSample(48000.0, 1, 1.0f));
 
     StepData step;
@@ -189,6 +203,7 @@ TEST_CASE("Engine applies per-track nudge and odd-step groove offsets", "[Engine
         step.velocity = 1.0f;
         engine.setStep(0, Page::A, stepIndex, step);
         auto cfg = engine.trackSettings(0);
+        cfg.mode = TrackMode::Sequence;
         cfg.nudge = nudge;
         cfg.groove = groove;
         engine.setTrackSettings(0, cfg);
@@ -211,6 +226,7 @@ TEST_CASE("Engine periodic accents raise only matching step velocities", "[Engin
     const auto renderAccent = [](bool accented) {
         Engine engine;
         engine.prepare(48000.0, 8192);
+        useSequence(engine);
         engine.setSample(0, makeConstantSample(48000.0, 1, 1.0f));
         StepData step;
         step.active = true;
@@ -234,6 +250,7 @@ TEST_CASE("Engine accents add up to 6 dB at any step velocity", "[Engine][sequen
     const auto firstSample = [](float velocity, float accent) {
         Engine engine;
         engine.prepare(48000.0, 8192);
+        useSequence(engine);
         engine.setSample(0, makeConstantSample(48000.0, 1, 0.25f));
         StepData step;
         step.active = true;
@@ -256,6 +273,8 @@ TEST_CASE("Engine accents add up to 6 dB at any step velocity", "[Engine][sequen
 TEST_CASE("Engine choke group stops an earlier voice on another track", "[Engine][sequencer]") {
     Engine engine;
     engine.prepare(48000.0, 8192);
+    useSequence(engine, 0);
+    useSequence(engine, 1);
     engine.setSample(0, makeConstantSample(48000.0, 24000, 0.6f));
     engine.setSample(1, makeConstantSample(48000.0, 1, 0.0f));
 
@@ -292,6 +311,7 @@ TEST_CASE("Engine chains song sections and routes section fills to page D", "[En
 
     Engine engine;
     engine.prepare(48000.0, 512);
+    useSequence(engine);
     engine.setSample(0, makeConstantSample(48000.0, 64, 0.7f));
     engine.setSongMode(true);
     engine.setSongSection(0, sections[0]);
@@ -413,6 +433,7 @@ TEST_CASE("Engine master limits +12 dB 16-track hot sums to <= 1.0 continuously 
     hotStep.velocity = 1.0f;
     for (int trackIdx = 0; trackIdx < 16; ++trackIdx) {
         auto cfg = engine.trackSettings(trackIdx);
+        cfg.mode = TrackMode::Sequence;
         cfg.volume = 1.5f;
         engine.setTrackSettings(trackIdx, cfg);
         engine.setSample(trackIdx, hotSine);
@@ -514,6 +535,7 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
 TEST_CASE("Engine play/pause button and host transport sync rules", "[Engine][transport]") {
     Engine engine;
     engine.prepare(44100.0, 512);
+    useSequence(engine);
     engine.setSample(0, makeConstantSample(44100.0, 1000, 0.6f));
     StepData step;
     step.active = true;
@@ -549,6 +571,7 @@ TEST_CASE("Engine fades sounding voices when the transport stops", "[Engine][tra
     };
     const auto startSequencedHit = [](Engine& engine) {
         engine.prepare(44100.0, kFadeBlock);
+        useSequence(engine);
         engine.setSample(0, makeConstantSample(44100.0, 44100, 0.6f));
         StepData step;
         step.active = true;
@@ -597,6 +620,7 @@ TEST_CASE("Engine following the host plays the pattern only while armed and the 
     };
     Engine engine;
     engine.prepare(44100.0, 512);
+    useSequence(engine);
     engine.setFollowHostTransport(true);
     engine.setSample(0, makeConstantSample(44100.0, 1000, 0.6f));
     StepData step;
@@ -624,7 +648,7 @@ TEST_CASE("Engine following the host plays the pattern only while armed and the 
     CHECK_FALSE(engine.isPlaying());
 }
 
-TEST_CASE("Engine track modes: Auto/Sequence ignores MIDI notes, MIDI Input ignores steps", "[Engine][mode]") {
+TEST_CASE("Engine track modes: MIDI Input is default and ignores steps, Auto/Sequence ignores MIDI notes", "[Engine][mode]") {
     const auto isSilent = [](const std::vector<float>& block) {
         return std::ranges::all_of(block, [](float s) { return s == 0.0f; });
     };
@@ -634,17 +658,22 @@ TEST_CASE("Engine track modes: Auto/Sequence ignores MIDI notes, MIDI Input igno
     StepData step;
     step.active = true;
     engine.setStep(0, Page::A, 0, step);
-    REQUIRE(engine.trackSettings(0).mode == TrackMode::Sequence);
+    REQUIRE(engine.trackSettings(0).mode == TrackMode::MidiInput);
 
-    engine.noteOn(1, 48, 1.0f);
-    CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, false)));
-
-    useMidiInput(engine);
     engine.setPlaying(true);
     CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, true)));
 
     engine.noteOn(1, 48, 1.0f);
     CHECK(renderSingleBlock(engine, 256, 120.0, 0.1, true)[0] > 0.2f);
+
+    engine.panic();
+    engine.setPlaying(false);
+    useSequence(engine);
+    engine.noteOn(1, 48, 1.0f);
+    CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, false)));
+
+    engine.setPlaying(true);
+    CHECK(renderSingleBlock(engine, 256, 120.0, 0.0, true)[0] > 0.2f);
 }
 
 TEST_CASE("Engine clock tracks host bar, continues internal clock across pause, and reports displayBpm", "[Engine][clock]") {
@@ -693,6 +722,7 @@ TEST_CASE("Engine interpolates sub-sample fractional ratchet triggers without ji
 
     Engine engine;
     engine.prepare(sr, 8192);
+    useSequence(engine);
     engine.setSample(0, tone);
 
     StepData step;
@@ -735,6 +765,7 @@ TEST_CASE("Engine humanize applies Gaussian micro-timing and micro-cent pitch ji
     const auto renderSteps = [&](float humanizeAmount) {
         Engine engine;
         engine.prepare(sr, 4096);
+        useSequence(engine);
         engine.setSample(0, sample);
         engine.setGroove({ 0.0f, 0.0f, 4, humanizeAmount });
         engine.beginPatternBatch();
@@ -814,6 +845,8 @@ TEST_CASE("Engine muted, solo-silenced, and hidden tracks never trigger or choke
     engine.prepare(sr, 4096);
 
     // Track 0 plays step 0 in choke group 1; Track 1 is muted and also has step 0 in choke group 1.
+    useSequence(engine, 0);
+    useSequence(engine, 1);
     engine.setSample(0, makeConstantSample(sr, 24000, 0.7f));
     engine.setSample(1, makeConstantSample(sr, 24000, 0.7f));
 
@@ -847,6 +880,8 @@ TEST_CASE("Engine muted, solo-silenced, and hidden tracks never trigger or choke
     // Solo-silenced track 1 must not trigger or choke soloed track 0.
     Engine soloEngine;
     soloEngine.prepare(sr, 8192);
+    useSequence(soloEngine, 0);
+    useSequence(soloEngine, 1);
     soloEngine.setSample(0, makeConstantSample(sr, 24000, 0.7f));
     soloEngine.setSample(1, makeConstantSample(sr, 24000, 0.7f));
     soloEngine.setStep(0, Page::A, 0, step);
@@ -863,6 +898,8 @@ TEST_CASE("Engine muted, solo-silenced, and hidden tracks never trigger or choke
     Engine hiddenEngine;
     hiddenEngine.prepare(sr, 8192);
     hiddenEngine.setTrackCount(4);
+    useSequence(hiddenEngine, 0);
+    useSequence(hiddenEngine, 4);
     hiddenEngine.setSample(0, makeConstantSample(sr, 24000, 0.7f));
     hiddenEngine.setSample(4, makeConstantSample(sr, 24000, 0.7f));
     hiddenEngine.setStep(0, Page::A, 0, step);
@@ -1100,6 +1137,7 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
 
         // Step semitone offset and track tune stack on top of target key as intervals.
         engine.panic();
+        cfg.mode = TrackMode::Sequence;
         cfg.targetKey = 5;
         cfg.tune = 2;
         engine.setTrackSettings(0, cfg);

@@ -52,7 +52,7 @@ private:
     juce::SharedResourcePointer<FruitFonts> fonts_;
     Palette palette_;
 
-    int visibleTrackCount_ = 8;
+    int visibleTrackCount_ = 4;
     int selectedTrack_ = 0;
     int selectedStep_ = -1;
     engine::Page shownPage_ = engine::Page::A;

@@ -7,15 +7,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <vector>
 
 using namespace openfruit;
 
 namespace {
 
-// Tracks start in Auto/Sequence mode, which ignores MIDI notes.
+// Tracks start in MIDI Input mode by default.
 void useMidiInput(OpenFruitAudioProcessor& processor, int track = 0) {
     processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, track))->setValueNotifyingHost(1.0f);
+}
+
+void useSequence(OpenFruitAudioProcessor& processor, int track = 0) {
+    processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, track))->setValueNotifyingHost(0.0f);
 }
 
 } // namespace
@@ -157,32 +162,41 @@ TEST_CASE("All 5 factory presets render finite audio with expected transport and
             }
         }
         REQUIRE(transportFinite);
+        CHECK(transportPeak < 1.0e-5f);
 
-        if (name == "Blank") {
-            CHECK(transportPeak < 1.0e-5f);
-            processor.engine().setPlaying(false);
-            useMidiInput(processor);
-            float midiPeak = 0.0f;
-            bool midiFinite = true;
-            for (int block = 0; block < 8; ++block) {
-                buffer.clear();
-                midi.clear();
-                if (block == 0)
-                    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(120)), 0);
-                processor.processBlock(buffer, midi);
-                for (int ch = 0; ch < 2; ++ch) {
-                    const float* data = buffer.getReadPointer(ch);
-                    for (int i = 0; i < kBlockFrames; ++i) {
-                        if (!std::isfinite(data[i]))
-                            midiFinite = false;
-                        midiPeak = std::max(midiPeak, std::abs(data[i]));
-                    }
+        processor.engine().setPlaying(false);
+        float midiPeak = 0.0f;
+        bool midiFinite = true;
+        for (int block = 0; block < 8; ++block) {
+            buffer.clear();
+            midi.clear();
+            if (block == 0)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(120)), 0);
+            processor.processBlock(buffer, midi);
+            for (int ch = 0; ch < 2; ++ch) {
+                const float* data = buffer.getReadPointer(ch);
+                for (int i = 0; i < kBlockFrames; ++i) {
+                    if (!std::isfinite(data[i]))
+                        midiFinite = false;
+                    midiPeak = std::max(midiPeak, std::abs(data[i]));
                 }
             }
-            REQUIRE(midiFinite);
-            CHECK(midiPeak > 0.01f);
-        } else {
-            CHECK(transportPeak > 0.01f);
+        }
+        REQUIRE(midiFinite);
+        CHECK(midiPeak > 0.01f);
+
+        if (name != "Blank") {
+            processor.engine().panic();
+            std::ranges::for_each(std::views::iota(0, 4), [&](int t) { useSequence(processor, t); });
+            processor.engine().setPlaying(true);
+            float seqPeak = 0.0f;
+            std::ranges::for_each(std::views::iota(0, kBlocks), [&](int) {
+                buffer.clear();
+                midi.clear();
+                processor.processBlock(buffer, midi);
+                seqPeak = std::max(seqPeak, buffer.getMagnitude(0, 0, kBlockFrames));
+            });
+            CHECK(seqPeak > 0.01f);
         }
     }
 }
@@ -378,12 +392,17 @@ TEST_CASE("A note-off sent while bypassed releases the voice", "[processor][midi
     CHECK(audio.getMagnitude(0, 0, 256) < 0.05f);
 }
 
-TEST_CASE("Track Mode parameter chooses between the step pattern and MIDI notes", "[processor][midi][mode]") {
+TEST_CASE("Track Mode parameter defaults to MIDI Input for all tracks and switches to Auto/Sequence", "[processor][midi][mode]") {
     OpenFruitAudioProcessor processor;
     processor.prepareToPlay(8000.0, 256);
+    CHECK(processor.engine().trackCount() == 4);
+    CHECK(processor.apvts().getParameter(params::kTrackCount)->getCurrentValueAsText() == "4 Tracks");
+    CHECK(processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, 0))->getCurrentValueAsText() == "MIDI Input");
+    CHECK(processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, 3))->getCurrentValueAsText() == "MIDI Input");
+    CHECK(processor.apvts().getParameter(params::trackId(params::TrackParam::Mode, 15))->getCurrentValueAsText() == "MIDI Input");
+
     processor.engine().setSample(0, engine::makeSample("tone", "tone.wav", 8000.0, { std::vector<float>(4096, 0.8f) }));
     const auto modeId = params::trackId(params::TrackParam::Mode, 0);
-    CHECK(processor.apvts().getParameter(modeId)->getCurrentValueAsText() == "Auto/Sequence");
 
     const auto renderNote = [&processor] {
         juce::AudioBuffer<float> audio(2, 256);
@@ -394,9 +413,11 @@ TEST_CASE("Track Mode parameter chooses between the step pattern and MIDI notes"
         return audio.getMagnitude(0, 0, 256);
     };
 
-    CHECK(renderNote() == 0.0f);
-    useMidiInput(processor);
-    CHECK(processor.apvts().getParameter(modeId)->getCurrentValueAsText() == "MIDI Input");
     CHECK(renderNote() > 0.1f);
     CHECK(processor.engine().trackSettings(0).mode == engine::TrackMode::MidiInput);
+
+    useSequence(processor);
+    CHECK(processor.apvts().getParameter(modeId)->getCurrentValueAsText() == "Auto/Sequence");
+    CHECK(renderNote() == 0.0f);
+    CHECK(processor.engine().trackSettings(0).mode == engine::TrackMode::Sequence);
 }

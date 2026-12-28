@@ -13,7 +13,7 @@ namespace openfruit::editor {
 
 class IconButton final : public PopupButton {
 public:
-    enum class Icon { Undo, Redo, Folder };
+    enum class Icon { Undo, Redo, Folder, PrevSample, NextSample };
 
     IconButton(Icon icon, const juce::String& title, const juce::String& tooltip);
     void setPalette(const Palette& palette);

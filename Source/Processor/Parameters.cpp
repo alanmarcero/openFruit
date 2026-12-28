@@ -176,7 +176,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID(kPage, 1), "Active Page", pageChoices, 0));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID(kTrackCount, 1), "Track Count", trackCountChoices, 1));
+        juce::ParameterID(kTrackCount, 1), "Track Count", trackCountChoices, 0));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID(kTheme, 1), "Color Theme", themeChoices, 0));
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -269,7 +269,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     for (int i = 0; i < engine::kMaxTracks; ++i) {
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID(trackId(TrackParam::Mode, i), 1), "Track " + juce::String(i + 1) + " Mode",
-            modeChoices, 0));
+            modeChoices, 1));
     }
 
     return { params.begin(), params.end() };

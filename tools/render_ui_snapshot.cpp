@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <ranges>
 #include <stdexcept>
 #include <vector>
 
@@ -280,7 +281,7 @@ int main() try {
     themeBox->setSelectedId(1, juce::sendNotificationSync);
     editor->refresh();
 
-    for (const auto* count : { "4", "12", "16", "8" }) {
+    for (const auto* count : { "8", "12", "16", "4" }) {
         clickButton(*editor, count);
         runBlocks(processor, 1);
         check(engine.trackCount() == juce::String(count).getIntValue(), "Track count sync");
@@ -297,6 +298,15 @@ int main() try {
     clickButton(*editor, "Solo");
     runBlocks(processor, 1);
 
+    const auto setAllTrackModes = [&](float modeNorm) {
+        std::ranges::for_each(std::views::iota(0, openfruit::engine::kMaxTracks), [&](int t) {
+            if (auto* modeParam = state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Mode, t)))
+                modeParam->setValueNotifyingHost(modeNorm);
+        });
+    };
+
+    setAllTrackModes(0.0f);
+    clickButton(*editor, "8");
     clickButton(*editor, "Song");
     clickButton(*editor, "Pattern B");
     auto* sec2Bars = state.getParameter(openfruit::params::sectionId(openfruit::params::SectionParam::Bars, 1));
@@ -324,12 +334,14 @@ int main() try {
     dispatchClick(*stepPad, juce::ModifierKeys::rightButtonModifier);
     capture("assets/openFruit-step-editor-screenshot.png");
 
-    // Restore Citrus Page D step 16 default ratchets = 2 before session round-trip check.
+    // Restore Citrus Page D step 16 default ratchets = 2 and default 4-track MIDI Input state.
     trimmed.ratchets = 2;
     trimmed.sampleStart = 0.0f;
     trimmed.sampleEnd = 1.0f;
     trimmed.semitoneOffset = 0;
     engine.setStep(1, openfruit::engine::Page::D, 15, trimmed);
+    setAllTrackModes(1.0f);
+    clickButton(*editor, "4");
     clickButton(*editor, "Pattern A");
     clickButton(*editor, "TRACK");
     clickButton(*editor, "Navel kick");
@@ -394,6 +406,12 @@ int main() try {
 
     for (const int rate : { 32000, 48000, 96000 }) {
         auto& synth = factory.engine();
+        synth.setTrackCount(8);
+        std::ranges::for_each(std::views::iota(0, 8), [&](int t) {
+            auto cfg = synth.trackSettings(t);
+            cfg.mode = openfruit::engine::TrackMode::Sequence;
+            synth.setTrackSettings(t, cfg);
+        });
         synth.prepare(rate, 480);
         synth.setPlaying(true);
         std::vector<float> song;

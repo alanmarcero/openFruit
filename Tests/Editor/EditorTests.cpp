@@ -373,7 +373,7 @@ TEST_CASE("Dragging across a row paints pads as one undo step", "[editor][paint]
     juce::ScopedJuceInitialiser_GUI gui;
     OpenFruitAudioProcessor processor;
     auto editor = openEditor(processor);
-    auto* pad = findVisible<StepPad>(*editor, "Track 7 step 1");
+    auto* pad = findVisible<StepPad>(*editor, "Track 3 step 1");
     REQUIRE(pad != nullptr);
     const auto down = mouseAt(*pad, juce::ModifierKeys::leftButtonModifier);
     const auto across = down.withNewPosition(juce::Point<float>(static_cast<float>(pad->getWidth()) * 3.8f, down.position.y));
@@ -382,13 +382,13 @@ TEST_CASE("Dragging across a row paints pads as one undo step", "[editor][paint]
     pad->mouseDrag(across);
     pad->mouseUp(across);
     const auto& engine = processor.engine();
-    CHECK(engine.step(6, openfruit::engine::Page::A, 0).active);
-    CHECK(engine.step(6, openfruit::engine::Page::A, 3).active);
-    CHECK_FALSE(engine.step(6, openfruit::engine::Page::A, 4).active);
+    CHECK(engine.step(2, openfruit::engine::Page::A, 0).active);
+    CHECK(engine.step(2, openfruit::engine::Page::A, 3).active);
+    CHECK_FALSE(engine.step(2, openfruit::engine::Page::A, 4).active);
 
     processor.undo().undo();
-    CHECK_FALSE(engine.step(6, openfruit::engine::Page::A, 0).active);
-    CHECK_FALSE(engine.step(6, openfruit::engine::Page::A, 3).active);
+    CHECK_FALSE(engine.step(2, openfruit::engine::Page::A, 0).active);
+    CHECK_FALSE(engine.step(2, openfruit::engine::Page::A, 3).active);
 }
 
 TEST_CASE("Each pad describes and draws its own step settings", "[editor][pads]") {
@@ -420,6 +420,9 @@ TEST_CASE("Muted and solo-silenced rows dim their pads", "[editor][mute]") {
         editor->refresh();
         return findVisible<StepPad>(*editor, "Track " + juce::String(track) + " step 1")->getAlpha();
     };
+    REQUIRE(padAlpha(1) < 0.5f);
+    state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Mode, 0))->setValueNotifyingHost(0.0f);
+    state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Mode, 1))->setValueNotifyingHost(0.0f);
     REQUIRE(padAlpha(1) == 1.0f);
 
     state.getParameter(openfruit::params::trackId(openfruit::params::TrackParam::Mute, 0))->setValueNotifyingHost(1.0f);
@@ -1619,24 +1622,86 @@ TEST_CASE("Stepping a slot loads the next sample in its folder with its filters"
     dir.deleteRecursively();
 }
 
-TEST_CASE("Inspector Play mode switches the selected track between Auto/Sequence and MIDI Input", "[editor][mode]") {
+TEST_CASE("Inspector Play mode defaults to MIDI Input with 4 visible tracks and switches to Auto/Sequence", "[editor][mode]") {
     juce::ScopedJuceInitialiser_GUI gui;
     OpenFruitAudioProcessor processor;
     auto editor = openEditor(processor);
     editor->setSize(1280, 800);
     editor->refresh();
 
+    auto* transport = findVisible<TransportStrip>(*editor);
+    REQUIRE(transport != nullptr);
+    CHECK(transport->trackCount() == 4);
+    CHECK(findVisible<StepPad>(*editor, "Track 4 step 1") != nullptr);
+    CHECK(findVisible<StepPad>(*editor, "Track 5 step 1") == nullptr);
+
     const auto* mode = processor.apvts().getRawParameterValue(
         openfruit::params::trackId(openfruit::params::TrackParam::Mode, 0));
-    REQUIRE(mode->load() == 0.0f);
-
-    auto* midiButton = findButton(*editor, "MIDI Input");
-    REQUIRE(midiButton != nullptr);
-    click(*midiButton);
-    CHECK(mode->load() == 1.0f);
+    REQUIRE(mode->load() == 1.0f);
 
     auto* sequenceButton = findButton(*editor, "Auto/Sequence");
     REQUIRE(sequenceButton != nullptr);
     click(*sequenceButton);
     CHECK(mode->load() == 0.0f);
+
+    auto* midiButton = findButton(*editor, "MIDI Input");
+    REQUIRE(midiButton != nullptr);
+    click(*midiButton);
+    CHECK(mode->load() == 1.0f);
+}
+
+TEST_CASE("Main-view sample arrow buttons and Left/Right keys step through samples", "[editor][samples][arrows]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openfruit-main-arrows");
+    dir.deleteRecursively();
+    REQUIRE(dir.createDirectory());
+    writeToneWav(dir.getChildFile("01_kick.wav"), 0.15);
+    writeToneWav(dir.getChildFile("02_snare.wav"), 0.15);
+    writeToneWav(dir.getChildFile("03_clap.wav"), 0.15);
+
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(44100.0, 512);
+    const auto previousFolder = processor.sampleFolder();
+    processor.setSampleFolder(juce::File());
+    auto editor = openEditor(processor);
+
+    auto* rowNext = findButton(*editor, "Track 1 next sample");
+    auto* rowPrev = findButton(*editor, "Track 1 previous sample");
+    auto* inspNext = findButton(*editor, "Next sample");
+    auto* inspPrev = findButton(*editor, "Previous sample");
+    REQUIRE(rowNext != nullptr);
+    REQUIRE(rowPrev != nullptr);
+    REQUIRE(inspNext != nullptr);
+    REQUIRE(inspPrev != nullptr);
+
+    // Without a folder configured, arrows cycle the built-in Citrus samples and audition them.
+    REQUIRE(processor.engine().sample(0)->name == "Navel kick");
+    click(*rowNext);
+    CHECK(processor.engine().sample(0)->name == "Rind snare");
+    CHECK(renderPeak(processor, 512) > 0.01f);
+    click(*inspPrev);
+    CHECK(processor.engine().sample(0)->name == "Navel kick");
+
+    // Once a slot has a folder, rack arrows, inspector arrows, and Left/Right keys step that folder.
+    auto& slot = processor.slotBrowser().state(0);
+    slot.folder = dir;
+    slot.sortMode = static_cast<int>(openfruit::SampleSort::Name);
+    REQUIRE(processor.loadSampleFile(0, dir.getChildFile("01_kick.wav")));
+    editor->refresh();
+
+    click(*rowNext);
+    CHECK(processor.engine().sample(0)->name == "02_snare");
+    click(*inspNext);
+    CHECK(processor.engine().sample(0)->name == "03_clap");
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+    CHECK(processor.engine().sample(0)->name == "01_kick");
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::leftKey)));
+    CHECK(processor.engine().sample(0)->name == "03_clap");
+    click(*rowPrev);
+    CHECK(processor.engine().sample(0)->name == "02_snare");
+    click(*inspPrev);
+    CHECK(processor.engine().sample(0)->name == "01_kick");
+
+    processor.setSampleFolder(previousFolder);
+    dir.deleteRecursively();
 }

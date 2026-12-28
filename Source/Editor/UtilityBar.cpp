@@ -38,6 +38,16 @@ void IconButton::paintButton(juce::Graphics& g, bool hover, bool down) {
     const float cy = bounds.getCentreY();
     g.setColour((hot ? palette_.accentSecondary : palette_.text).withMultipliedAlpha(alpha));
 
+    if (icon_ == Icon::PrevSample || icon_ == Icon::NextSample) {
+        const float dir = icon_ == Icon::PrevSample ? -1.0f : 1.0f;
+        juce::Path chevron;
+        chevron.startNewSubPath(cx - dir * 2.2f, cy - 4.4f);
+        chevron.lineTo(cx + dir * 2.4f, cy);
+        chevron.lineTo(cx - dir * 2.2f, cy + 4.4f);
+        g.strokePath(chevron, juce::PathStrokeType(1.75f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        return;
+    }
+
     if (icon_ == Icon::Folder) {
         juce::Path folder;
         folder.startNewSubPath(cx - 6.5f, cy - 4.5f);

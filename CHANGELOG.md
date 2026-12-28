@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.3.0
+
+- openFruit now defaults to 4 visible tracks and `MIDI Input` mode on all 16 tracks (`track_count` defaults to `4 Tracks`; `track_mode_<n>` defaults to `MIDI Input`).
+- Dedicated `<` and `>` sample buttons now flank each track's sample pad in the channel rack and the selected sample well in the Track inspector, replacing the hidden hover-only pad edge zones and the inspector's track-stepping arrows.
+- Pressing the Left and Right arrow keys from the main view steps and auditions the selected track's previous or next sample (using the slot's folder and filters, or cycling the built-in kit samples when no folder is set).
+
 ## v2.2.0
 
 - openFruit stops sounding when the DAW stops. Samples that were playing fade out over 3 ms instead of playing to their end. Pausing with openFruit's Play button does the same.

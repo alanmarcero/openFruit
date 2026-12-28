@@ -119,7 +119,7 @@ struct TrackSettings {
     float releaseSeconds = 0.0f;
     int targetKey = -1; // -1 = off, 0..11 = C..B
     int rootNote = -1;  // -1 = auto (detected note moved into octave 3 if clear, else C3), 0..127 = manual MIDI root
-    TrackMode mode = TrackMode::Sequence;
+    TrackMode mode = TrackMode::MidiInput;
 };
 
 struct GrooveSettings {

@@ -642,12 +642,33 @@ bool OpenFruitAudioProcessor::loadSampleFile(int track, const juce::File& file) 
 }
 
 bool OpenFruitAudioProcessor::stepSlotSample(int track, int delta) {
-    if (track < 0 || track >= openfruit::engine::kMaxTracks)
+    if (track < 0 || track >= openfruit::engine::kMaxTracks || delta == 0)
         return false;
     const auto current = engine_.sample(track);
     const std::string currentPath = current != nullptr ? current->sourceLabel : std::string();
-    const auto next = slotBrowser_.neighbour(track, currentPath, delta, browserMemory_.sortMode(), sampleFolder_);
-    return next.existsAsFile() && loadSampleFile(track, next);
+    const auto remembered = browserMemory_.lastExistingFolder();
+    const auto fallback = sampleFolder_.isDirectory() ? sampleFolder_ : remembered;
+    const auto next = slotBrowser_.neighbour(track, currentPath, delta, browserMemory_.sortMode(), fallback);
+    if (next.existsAsFile())
+        return loadSampleFile(track, next);
+
+    const auto currentText = juce::String::fromUTF8(currentPath.c_str());
+    const bool currentHasFolder = !currentPath.empty() && juce::File::isAbsolutePath(currentText)
+        && juce::File(currentText).getParentDirectory().isDirectory();
+    if (slotBrowser_.state(track).folder.isDirectory() || fallback.isDirectory() || currentHasFolder)
+        return false;
+
+    const auto& citrus = openfruit::engine::citrusKit();
+    const auto& legacy = openfruit::engine::legacyKit();
+    const auto& kit = legacyKit_ ? legacy : citrus;
+    const auto found = std::ranges::find_if(kit, [&currentPath](const openfruit::engine::SamplePtr& candidate) {
+        return candidate != nullptr && candidate->sourceLabel == currentPath;
+    });
+    const int base = found != kit.end() ? static_cast<int>(found - kit.begin()) : track;
+    const int count = static_cast<int>(kit.size());
+    const int nextIndex = (((base + delta) % count) + count) % count;
+    loadSample(track, kit[static_cast<size_t>(nextIndex)]);
+    return true;
 }
 
 juce::File OpenFruitAudioProcessor::sampleFolder() const {
@@ -996,7 +1017,8 @@ void OpenFruitAudioProcessor::mutateCurrentPatch(float amount) {
             || id.startsWith("track_midi_ch_")
             || id.startsWith("track_timing_")
             || id.startsWith("track_key_")
-            || id.startsWith("track_root_");
+            || id.startsWith("track_root_")
+            || id.startsWith("track_mode_");
     };
 
     std::vector<std::pair<juce::RangedAudioParameter*, float>> beforeValues;

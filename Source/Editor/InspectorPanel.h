@@ -4,6 +4,7 @@
 #include "Processor/PatternEdits.h"
 #include "Processor/PluginProcessor.h"
 #include "Theme.h"
+#include "UtilityBar.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -32,7 +33,7 @@ public:
     [[nodiscard]] int selectedTrack() const noexcept { return trackIdx_; }
     [[nodiscard]] int selectedStep() const noexcept { return stepIdx_; }
 
-    std::function<void(int trackIdx)> onStepTrack;
+    std::function<void(int trackIdx, int delta)> onStepSample;
     std::function<void(int trackIdx)> onBrowseTrack;
     std::function<void()> onSampleLoaded;
     std::function<void(Tab tab)> onTabChanged;
@@ -63,16 +64,18 @@ private:
     Tab activeTab_ = Tab::Track;
     int trackIdx_ = 0;
     int stepIdx_ = 0;
-    int visibleTrackCount_ = 8;
+    int visibleTrackCount_ = 4;
     engine::Page shownPage_ = engine::Page::A;
 
     SegmentedControl tabSeg_;
 
     juce::Component trackPage_;
     juce::Label trackIndexBadge_;
+    IconButton prevSampleBtn_ { IconButton::Icon::PrevSample, "Previous sample",
+                                "Load and audition the previous sample for this track (Left arrow)" };
     juce::Label trackSampleLabel_;
-    MenuTextButton prevTrackBtn_ { "<" };
-    MenuTextButton nextTrackBtn_ { ">" };
+    IconButton nextSampleBtn_ { IconButton::Icon::NextSample, "Next sample",
+                                "Load and audition the next sample for this track (Right arrow)" };
     MenuTextButton browseBtn_ { "Browse..." };
     WaveformView trackWaveform_;
     juce::Label modeLabel_;
