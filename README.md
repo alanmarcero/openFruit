@@ -2,7 +2,7 @@
 
 A 16-track drum sampler and step sequencer plugin with four 16-step pattern pages, a song arranger, and a pitch-analysed sample browser.
 
-[Download latest release](https://github.com/alanmarcero/openFruit/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
+[Download latest release](https://github.com/alanmarcero/openFruit/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
 ![openFruit](docs/screenshots/preview.png)
 
@@ -68,7 +68,7 @@ The four colour themes (`Cyberpunk Neon`, `Fruity Classic`, `Synthwave Outrun`, 
 
 ## Installation
 
-Install with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) (recommended) to download and place plugin binaries automatically.
+Install with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) (recommended) to download and place plugin binaries automatically.
 
 For manual installation on Windows x64, download `openFruit-Windows.zip` from the [latest GitHub Release](https://github.com/alanmarcero/openFruit/releases/latest), extract it, and copy the formats you use into standard system plugin directories:
 
