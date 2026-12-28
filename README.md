@@ -2,7 +2,7 @@
 
 A 16-track drum sampler and step sequencer plugin with four 16-step pattern pages, a song arranger, and a pitch-analysed sample browser.
 
-[Download latest release](https://github.com/alanmarcero/openFruit-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
+[Download latest release](https://github.com/alanmarcero/openFruit/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
 ![openFruit](docs/screenshots/preview.png)
 
@@ -65,6 +65,19 @@ The four colour themes (`Cyberpunk Neon`, `Fruity Classic`, `Synthwave Outrun`, 
 ![Fruity Classic](assets/openFruit-theme-1.png)
 ![Synthwave Outrun](assets/openFruit-theme-2.png)
 ![Acid Matrix](assets/openFruit-theme-3.png)
+
+## Installation
+
+Install with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) (recommended) to download and place plugin binaries automatically.
+
+For manual installation on Windows x64, download `openFruit-Windows.zip` from the [latest GitHub Release](https://github.com/alanmarcero/openFruit/releases/latest), extract it, and copy the formats you use into standard system plugin directories:
+
+- VST3 (`openFruit.vst3`): `C:\Program Files\Common Files\VST3`
+- CLAP (`openFruit.clap`): `C:\Program Files\Common Files\CLAP`
+- LV2 (`openFruit.lv2`): `C:\Program Files\Common Files\LV2`
+- Standalone (`openFruit.exe`): run from any folder
+
+If macOS or Linux release archives are published later, standard plugin folders are `/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/Components` (AU), and `/Library/Audio/Plug-Ins/LV2` on macOS, and `~/.vst3` and `~/.lv2` on Linux. Rescan plugins in your DAW after copying files.
 
 ## Formats and platforms
 
