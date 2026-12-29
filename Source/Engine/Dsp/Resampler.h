@@ -4,9 +4,8 @@
 
 namespace openfruit::engine::dsp {
 
-// Kaiser-windowed sinc resampler: 32-tap 512-phase polyphase table for speed <= 1,
-// stretched 4096-point single-lobe table for speed > 1.
-// Computes interpolation weights once for mono or stereo buffers.
+// Kaiser-windowed sinc resampler: 16-tap polyphase table for speed <= 1,
+// 32-tap bandlimited polyphase bank for 1 < speed <= 2, stretched lobe table for speed > 2.
 void sampleSinc(const float* leftBuf,
                 const float* rightBuf,
                 int64_t length,
@@ -18,5 +17,19 @@ void sampleSinc(const float* leftBuf,
                 int endFadeLen,
                 float& outLeft,
                 float& outRight) noexcept;
+
+void sampleSincBatch(const float* leftBuf,
+                     const float* rightBuf,
+                     int64_t length,
+                     double startPos,
+                     double stepPos,
+                     int count,
+                     double cutoffScale,
+                     int64_t regionStart,
+                     int64_t regionEnd,
+                     int startFadeLen,
+                     int endFadeLen,
+                     float* outLeft,
+                     float* outRight) noexcept;
 
 } // namespace openfruit::engine::dsp

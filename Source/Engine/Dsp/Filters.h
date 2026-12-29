@@ -69,22 +69,46 @@ public:
         coeffs.runLpf = lpfTargetActive_ || (std::abs(lpfLogGTarget_ - lpfLogGCurrent_) > 1e-4f);
         coeffs.runHpf = hpfTargetActive_ || (std::abs(hpfLogGTarget_ - hpfLogGCurrent_) > 1e-4f);
 
-        float lpfG = 1.0f;
         if (coeffs.runLpf) {
-            lpfG = std::exp(lpfLogGCurrent_);
+            const float lpfG = std::exp(lpfLogGCurrent_);
+            coeffs.lpfA1 = 1.0f / (1.0f + lpfG * (lpfG + kButterworthK));
+            coeffs.lpfA2 = lpfG * coeffs.lpfA1;
+            coeffs.lpfA3 = lpfG * coeffs.lpfA2;
         }
-        coeffs.lpfA1 = 1.0f / (1.0f + lpfG * (lpfG + kButterworthK));
-        coeffs.lpfA2 = lpfG * coeffs.lpfA1;
-        coeffs.lpfA3 = lpfG * coeffs.lpfA2;
 
-        float hpfG = 0.0f;
         if (coeffs.runHpf) {
-            hpfG = std::exp(hpfLogGCurrent_);
+            const float hpfG = std::exp(hpfLogGCurrent_);
+            coeffs.hpfA1 = 1.0f / (1.0f + hpfG * (hpfG + kButterworthK));
+            coeffs.hpfA2 = hpfG * coeffs.hpfA1;
+            coeffs.hpfA3 = hpfG * coeffs.hpfA2;
         }
-        coeffs.hpfA1 = 1.0f / (1.0f + hpfG * (hpfG + kButterworthK));
-        coeffs.hpfA2 = hpfG * coeffs.hpfA1;
-        coeffs.hpfA3 = hpfG * coeffs.hpfA2;
         return coeffs;
+    }
+
+    [[nodiscard]] bool isBypassed() const noexcept {
+        return !lpfTargetActive_ && !hpfTargetActive_
+            && std::abs(lpfLogGTarget_ - lpfLogGCurrent_) <= 1e-4f
+            && std::abs(hpfLogGTarget_ - hpfLogGCurrent_) <= 1e-4f;
+    }
+
+    void primeBypassedLpf(float left, float right) noexcept {
+        lpfLeft_.ic1 = 0.0f;
+        lpfLeft_.ic2 = left;
+        lpfRight_.ic1 = 0.0f;
+        lpfRight_.ic2 = right;
+    }
+
+    void processSampleMono(const SubBlockCoeffs& coeffs, float& sample) noexcept {
+        if (coeffs.runHpf) {
+            const float hpfLp = tickChannel(hpfLeft_, sample, coeffs.hpfA1, coeffs.hpfA2, coeffs.hpfA3);
+            sample = sample - kButterworthK * hpfLeft_.lastV1 - hpfLp;
+        }
+        if (coeffs.runLpf) {
+            sample = tickChannel(lpfLeft_, sample, coeffs.lpfA1, coeffs.lpfA2, coeffs.lpfA3);
+            return;
+        }
+        lpfLeft_.ic1 = 0.0f;
+        lpfLeft_.ic2 = sample;
     }
 
     void processSample(const SubBlockCoeffs& coeffs, float& left, float& right) noexcept {

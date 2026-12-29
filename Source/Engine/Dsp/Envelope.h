@@ -102,6 +102,7 @@ public:
     [[nodiscard]] double rawLevel() const noexcept { return level_; }
     [[nodiscard]] bool hasReleaseTail() const noexcept { return releaseCoeff_ > 0.0; }
     [[nodiscard]] bool isReleasing() const noexcept { return stage_ == Stage::Release; }
+    [[nodiscard]] bool isConstantSustain() const noexcept { return stage_ == Stage::Sustain; }
     [[nodiscard]] bool isFinished() const noexcept { return stage_ == Stage::Release && level_ <= 0.0; }
 
 private:

@@ -112,6 +112,9 @@ struct Engine::Impl {
     double sampleRate = 44100.0;
     std::array<dsp::Track, kMaxTracks> tracks {};
     std::array<AtomicTrackSettings, kMaxTracks> trackSettings {};
+    std::atomic<uint32_t> trackSettingsRev { 1 };
+    uint32_t audioSeenSettingsRev = 0;
+    std::array<TrackSettings, kMaxTracks> audioSettingsCache {};
     dsp::Sequencer sequencer;
     dsp::MasterBus masterBus;
 
@@ -215,8 +218,10 @@ struct Engine::Impl {
             const auto& voices = tracks[static_cast<size_t>(trackIdx)].voices();
             for (int voiceIdx = 0; voiceIdx < kVoicesPerTrack; ++voiceIdx) {
                 const size_t flatIdx = static_cast<size_t>(trackIdx * kVoicesPerTrack + voiceIdx);
-                activeVoiceSamples[flatIdx].store(
-                    voices[static_cast<size_t>(voiceIdx)].samplePtr(), std::memory_order_release);
+                const SampleData* ptr = voices[static_cast<size_t>(voiceIdx)].samplePtr();
+                if (activeVoiceSamples[flatIdx].load(std::memory_order_relaxed) != ptr) {
+                    activeVoiceSamples[flatIdx].store(ptr, std::memory_order_release);
+                }
             }
         }
     }
@@ -330,10 +335,15 @@ void Engine::process(float* left,
     impl_->displayBpm.store(effectiveBpm, std::memory_order_relaxed);
     impl_->masterBus.setOutputDb(impl_->outputDb.load(std::memory_order_relaxed));
 
-    std::array<TrackSettings, kMaxTracks> settingsSnapshot {};
-    for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
-        settingsSnapshot[static_cast<size_t>(trackIdx)] = impl_->trackSettings[static_cast<size_t>(trackIdx)].load();
+    const uint32_t curSettingsRev = impl_->trackSettingsRev.load(std::memory_order_acquire);
+    if (curSettingsRev != impl_->audioSeenSettingsRev) {
+        for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
+            impl_->audioSettingsCache[static_cast<size_t>(trackIdx)] =
+                impl_->trackSettings[static_cast<size_t>(trackIdx)].load();
+        }
+        impl_->audioSeenSettingsRev = curSettingsRev;
     }
+    const auto& settingsSnapshot = impl_->audioSettingsCache;
 
     if (impl_->manualStart.exchange(false, std::memory_order_acq_rel)) {
         impl_->wasHostPlaying = transport.hostPlaying;
@@ -552,11 +562,21 @@ void Engine::process(float* left,
     }
     renderSegment(renderPos, numSamples);
 
-    const float meterDecay = std::exp(-static_cast<float>(numSamples) / static_cast<float>(0.150 * impl_->sampleRate));
+    bool anyMeterActive = false;
     for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
-        const float prevLevel = impl_->trackLevels[static_cast<size_t>(trackIdx)].load(std::memory_order_relaxed);
-        const float nextLevel = std::max(prevLevel * meterDecay, blockPeaks[static_cast<size_t>(trackIdx)]);
-        impl_->trackLevels[static_cast<size_t>(trackIdx)].store(nextLevel, std::memory_order_relaxed);
+        if (blockPeaks[static_cast<size_t>(trackIdx)] > 0.0f
+            || impl_->trackLevels[static_cast<size_t>(trackIdx)].load(std::memory_order_relaxed) > 1.0e-7f) {
+            anyMeterActive = true;
+            break;
+        }
+    }
+    if (anyMeterActive) {
+        const float meterDecay = std::exp(-static_cast<float>(numSamples) / static_cast<float>(0.150 * impl_->sampleRate));
+        for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
+            const float prevLevel = impl_->trackLevels[static_cast<size_t>(trackIdx)].load(std::memory_order_relaxed);
+            const float nextLevel = std::max(prevLevel * meterDecay, blockPeaks[static_cast<size_t>(trackIdx)]);
+            impl_->trackLevels[static_cast<size_t>(trackIdx)].store(nextLevel < 1.0e-7f ? 0.0f : nextLevel, std::memory_order_relaxed);
+        }
     }
 
     impl_->masterBus.process(left, right, numSamples, impl_->masterVolume.load(std::memory_order_relaxed));
@@ -818,36 +838,67 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
         return;
     }
     auto& dst = impl_->trackSettings[static_cast<size_t>(track)];
-    dst.midiChannel.store(std::clamp(settings.midiChannel, 1, 16), std::memory_order_relaxed);
-    const float safeVol = std::isfinite(settings.volume) ? settings.volume : 1.0f;
-    dst.volume.store(std::max(0.0f, safeVol), std::memory_order_relaxed);
-    const float safePan = std::isfinite(settings.pan) ? settings.pan : 0.0f;
-    dst.pan.store(std::clamp(safePan, -1.0f, 1.0f), std::memory_order_relaxed);
-    dst.tune.store(std::clamp(settings.tune, kMinTune, kMaxTune), std::memory_order_relaxed);
-    dst.rate.store(std::clamp(static_cast<int>(settings.rate), 0, 2), std::memory_order_relaxed);
-    const float safeNudge = std::isfinite(settings.nudge) ? settings.nudge : 0.0f;
-    dst.nudge.store(std::clamp(safeNudge, -0.5f, 0.5f), std::memory_order_relaxed);
-    const float safeGroove = std::isfinite(settings.groove) ? settings.groove : 0.0f;
-    dst.groove.store(std::clamp(safeGroove, 0.0f, 0.5f), std::memory_order_relaxed);
+    const int nextCh = std::clamp(settings.midiChannel, 1, 16);
+    const float nextVol = std::max(0.0f, std::isfinite(settings.volume) ? settings.volume : 1.0f);
+    const float nextPan = std::clamp(std::isfinite(settings.pan) ? settings.pan : 0.0f, -1.0f, 1.0f);
+    const int nextTune = std::clamp(settings.tune, kMinTune, kMaxTune);
+    const int nextRate = std::clamp(static_cast<int>(settings.rate), 0, 2);
+    const float nextNudge = std::clamp(std::isfinite(settings.nudge) ? settings.nudge : 0.0f, -0.5f, 0.5f);
+    const float nextGroove = std::clamp(std::isfinite(settings.groove) ? settings.groove : 0.0f, 0.0f, 0.5f);
+    const float nextLpf = std::clamp(std::isfinite(settings.lowPassHz) ? settings.lowPassHz : 20000.0f, 20.0f, 20000.0f);
+    const float nextHpf = std::clamp(std::isfinite(settings.highPassHz) ? settings.highPassHz : 20.0f, 20.0f, 20000.0f);
+    const float nextDrive = std::clamp(std::isfinite(settings.drive) ? settings.drive : 0.0f, 0.0f, 1.0f);
+    const float nextAttack = std::clamp(std::isfinite(settings.attackSeconds) ? settings.attackSeconds : 0.0f, 0.0f, 10.0f);
+    const float nextDecay = std::clamp(std::isfinite(settings.decaySeconds) ? settings.decaySeconds : 0.0f, 0.0f, 10.0f);
+    const float nextSustain = std::clamp(std::isfinite(settings.sustain) ? settings.sustain : 1.0f, 0.0f, 1.0f);
+    const float nextRelease = std::clamp(std::isfinite(settings.releaseSeconds) ? settings.releaseSeconds : 0.0f, 0.0f, 20.0f);
+    const int nextKey = std::clamp(settings.targetKey, -1, 11);
+    const int nextRoot = std::clamp(settings.rootNote, -1, 127);
+    const int nextMode = std::clamp(static_cast<int>(settings.mode), 0, 1);
+
+    const bool unchanged = dst.midiChannel.load(std::memory_order_relaxed) == nextCh
+        && dst.volume.load(std::memory_order_relaxed) == nextVol
+        && dst.pan.load(std::memory_order_relaxed) == nextPan
+        && dst.tune.load(std::memory_order_relaxed) == nextTune
+        && dst.rate.load(std::memory_order_relaxed) == nextRate
+        && dst.nudge.load(std::memory_order_relaxed) == nextNudge
+        && dst.groove.load(std::memory_order_relaxed) == nextGroove
+        && dst.mute.load(std::memory_order_relaxed) == settings.mute
+        && dst.solo.load(std::memory_order_relaxed) == settings.solo
+        && dst.lowPassHz.load(std::memory_order_relaxed) == nextLpf
+        && dst.highPassHz.load(std::memory_order_relaxed) == nextHpf
+        && dst.drive.load(std::memory_order_relaxed) == nextDrive
+        && dst.attackSeconds.load(std::memory_order_relaxed) == nextAttack
+        && dst.decaySeconds.load(std::memory_order_relaxed) == nextDecay
+        && dst.sustain.load(std::memory_order_relaxed) == nextSustain
+        && dst.releaseSeconds.load(std::memory_order_relaxed) == nextRelease
+        && dst.targetKey.load(std::memory_order_relaxed) == nextKey
+        && dst.rootNote.load(std::memory_order_relaxed) == nextRoot
+        && dst.mode.load(std::memory_order_relaxed) == nextMode;
+    if (unchanged) {
+        return;
+    }
+
+    dst.midiChannel.store(nextCh, std::memory_order_relaxed);
+    dst.volume.store(nextVol, std::memory_order_relaxed);
+    dst.pan.store(nextPan, std::memory_order_relaxed);
+    dst.tune.store(nextTune, std::memory_order_relaxed);
+    dst.rate.store(nextRate, std::memory_order_relaxed);
+    dst.nudge.store(nextNudge, std::memory_order_relaxed);
+    dst.groove.store(nextGroove, std::memory_order_relaxed);
     dst.mute.store(settings.mute, std::memory_order_relaxed);
     dst.solo.store(settings.solo, std::memory_order_relaxed);
-    const float safeLpf = std::isfinite(settings.lowPassHz) ? settings.lowPassHz : 20000.0f;
-    dst.lowPassHz.store(std::clamp(safeLpf, 20.0f, 20000.0f), std::memory_order_relaxed);
-    const float safeHpf = std::isfinite(settings.highPassHz) ? settings.highPassHz : 20.0f;
-    dst.highPassHz.store(std::clamp(safeHpf, 20.0f, 20000.0f), std::memory_order_relaxed);
-    const float safeDrive = std::isfinite(settings.drive) ? settings.drive : 0.0f;
-    dst.drive.store(std::clamp(safeDrive, 0.0f, 1.0f), std::memory_order_relaxed);
-    const float safeAttack = std::isfinite(settings.attackSeconds) ? settings.attackSeconds : 0.0f;
-    dst.attackSeconds.store(std::clamp(safeAttack, 0.0f, 10.0f), std::memory_order_relaxed);
-    const float safeDecay = std::isfinite(settings.decaySeconds) ? settings.decaySeconds : 0.0f;
-    dst.decaySeconds.store(std::clamp(safeDecay, 0.0f, 10.0f), std::memory_order_relaxed);
-    const float safeSustain = std::isfinite(settings.sustain) ? settings.sustain : 1.0f;
-    dst.sustain.store(std::clamp(safeSustain, 0.0f, 1.0f), std::memory_order_relaxed);
-    const float safeRelease = std::isfinite(settings.releaseSeconds) ? settings.releaseSeconds : 0.0f;
-    dst.releaseSeconds.store(std::clamp(safeRelease, 0.0f, 20.0f), std::memory_order_relaxed);
-    dst.targetKey.store(std::clamp(settings.targetKey, -1, 11), std::memory_order_relaxed);
-    dst.rootNote.store(std::clamp(settings.rootNote, -1, 127), std::memory_order_relaxed);
-    dst.mode.store(std::clamp(static_cast<int>(settings.mode), 0, 1), std::memory_order_relaxed);
+    dst.lowPassHz.store(nextLpf, std::memory_order_relaxed);
+    dst.highPassHz.store(nextHpf, std::memory_order_relaxed);
+    dst.drive.store(nextDrive, std::memory_order_relaxed);
+    dst.attackSeconds.store(nextAttack, std::memory_order_relaxed);
+    dst.decaySeconds.store(nextDecay, std::memory_order_relaxed);
+    dst.sustain.store(nextSustain, std::memory_order_relaxed);
+    dst.releaseSeconds.store(nextRelease, std::memory_order_relaxed);
+    dst.targetKey.store(nextKey, std::memory_order_relaxed);
+    dst.rootNote.store(nextRoot, std::memory_order_relaxed);
+    dst.mode.store(nextMode, std::memory_order_relaxed);
+    impl_->trackSettingsRev.fetch_add(1, std::memory_order_release);
 }
 
 TrackSettings Engine::trackSettings(int track) const noexcept {

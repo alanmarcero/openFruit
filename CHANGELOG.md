@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.3.1
+
+- Cut real-time audio CPU demand by roughly 4x in multi-track grooves and over 5x under 64-voice polyphonic load at 64-sample ASIO buffer sizes: replaced runtime `sin`/`besselI0` sinc resampling with precomputed Kaiser polyphase tables and SSE2 16/32-tap dot products, added a unity-pitch sample read fast path, bypassed inactive voice filters and duplicate right-channel processing on mono samples, replaced per-sample `cosh`/`log`/`tanh` saturation with a 512-knot cubic Taylor `LogCoshTable` and 2-lane SSE2 halfband oversampling, and added a linear master-bus fast path below the limiter knee.
+- Enabled `ClangCL` `-O3` release optimization on Windows builds.
+
 ## v2.3.0
 
 - openFruit now defaults to 4 visible tracks and `MIDI Input` mode on all 16 tracks (`track_count` defaults to `4 Tracks`; `track_mode_<n>` defaults to `MIDI Input`).

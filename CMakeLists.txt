@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(OpenFruit VERSION 2.3.0 LANGUAGES C CXX)
+project(OpenFruit VERSION 2.3.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(MSVC)
     add_compile_options(/utf-8)
     add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:CXX>:/clang:-fdelayed-template-parsing>
+            $<$<COMPILE_LANGUAGE:CXX>:/clang:-Wno-delayed-template-parsing-in-cxx20>)
+    endif()
 endif()
 
 option(OF_BUILD_PLUGIN "Build the plugin" ON)
@@ -34,6 +39,15 @@ file(GLOB OF_DSP_SOURCES CONFIGURE_DEPENDS Source/Engine/Dsp/*.cpp)
 add_library(openfruit_dsp STATIC ${OF_DSP_SOURCES})
 target_include_directories(openfruit_dsp PUBLIC Source Source/Engine)
 set_target_properties(openfruit_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(openfruit_dsp PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O2> $<$<NOT:$<CONFIG:Debug>>:/clang:-O3>)
+    else()
+        target_compile_options(openfruit_dsp PRIVATE $<$<NOT:$<CONFIG:Debug>>:/O2> $<$<NOT:$<CONFIG:Debug>>:/Oi> $<$<NOT:$<CONFIG:Debug>>:/Ot>)
+    endif()
+else()
+    target_compile_options(openfruit_dsp PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3>)
+endif()
 
 # Engine media: decoding, pitch analysis, tone cache, factory kits.
 file(GLOB OF_MEDIA_SOURCES CONFIGURE_DEPENDS Source/Engine/Media/*.cpp)
@@ -102,12 +116,19 @@ if(OF_BUILD_PLUGIN)
     target_sources(OpenFruit PRIVATE ${OF_PROCESSOR_SOURCES} ${OF_EDITOR_SOURCES} ${OF_SUITE_SOURCES})
     target_include_directories(OpenFruit PRIVATE Source)
     target_compile_definitions(OpenFruit PUBLIC ${OF_APP_DEFINITIONS})
+    if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(OpenFruit PRIVATE $<$<NOT:$<CONFIG:Debug>>:/clang:-O3>)
+    endif()
+    set(OF_LTO_FLAGS juce::juce_recommended_lto_flags)
+    if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(OF_LTO_FLAGS "")
+    endif()
     target_link_libraries(OpenFruit
         PRIVATE
             ${OF_APP_LIBRARIES}
         PUBLIC
             juce::juce_recommended_config_flags
-            juce::juce_recommended_lto_flags
+            ${OF_LTO_FLAGS}
             juce::juce_recommended_warning_flags)
 
     openam_configure_audio_drivers(OpenFruit)

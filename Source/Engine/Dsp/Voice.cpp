@@ -263,12 +263,81 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
         mipEndFade = std::max(2, trimEndFadeSamples_ / (mipDecimation_ * 2));
     }
 
+    const bool gainSettled = std::abs(targetLeft_ - gainLeft_) <= 1.0e-6f
+                          && std::abs(targetRight_ - gainRight_) <= 1.0e-6f;
+    if (gainSettled) {
+        gainLeft_ = targetLeft_;
+        gainRight_ = targetRight_;
+    }
+
+    // Direct unity-pitch WAV playback fast path when filters, drive, fades, and envelope ramps are inactive.
+    if (direction_ > 0 && chokeFadeFrames_ == 0 && gainSettled
+        && trimStartFadeSamples_ == 0 && trimEndFadeSamples_ == 0
+        && filter_.isBypassed() && !drive_.isActive() && envelope_.isConstantSustain()
+        && std::abs(mipSpeedRatio - 1.0) <= 1.0e-7) {
+        const double mipPos = readPosition_ * invDecim;
+        const int64_t startIdx = static_cast<int64_t>(std::floor(mipPos));
+        if (mipPos - static_cast<double>(startIdx) <= 1.0e-7 && startIdx >= mipRegionStart && sampleEnd_ > 0) {
+            const int64_t endLimit = std::min<int64_t>(mipRegionEnd, (sampleEnd_ - 1) / mipDecimation_ + 1);
+            const int span = static_cast<int>(std::min<int64_t>(numFrames, std::max<int64_t>(0, endLimit - startIdx)));
+            if (span > 0) {
+                const float envGain = envelope_.level();
+                const float totalL = gainLeft_ * envGain;
+                const float totalR = gainRight_ * envGain;
+                const float* srcL = leftBuf + startIdx;
+                const float* srcR = rightBuf + startIdx;
+                for (int i = 0; i < span; ++i) {
+                    leftOut[i] += srcL[i] * totalL;
+                    rightOut[i] += srcR[i] * totalR;
+                }
+                filter_.primeBypassedLpf(srcL[span - 1], srcR[span - 1]);
+                readPosition_ += effectiveSpeed * static_cast<double>(span);
+                if (readPosition_ >= static_cast<double>(sampleEnd_)) {
+                    stopPrimaryVoice();
+                    return;
+                }
+                if (span == numFrames) {
+                    return;
+                }
+                leftOut += span;
+                rightOut += span;
+                numFrames -= span;
+            }
+        }
+    }
+
     int frame = 0;
+    const double signedStep = effectiveSpeed * static_cast<double>(direction_);
+    const double mipStep = signedStep * invDecim;
+    std::array<float, SvfFilter::kSubBlockSize> subL {};
+    std::array<float, SvfFilter::kSubBlockSize> subR {};
+
     while (frame < numFrames && isPlaying_) {
-        const int blockEnd = std::min(numFrames, frame + SvfFilter::kSubBlockSize);
+        if ((direction_ > 0 && readPosition_ >= static_cast<double>(sampleEnd_))
+            || (direction_ < 0 && readPosition_ < static_cast<double>(sampleStart_))
+            || envelope_.isFinished()) {
+            stopPrimaryVoice();
+            break;
+        }
+
+        int subCount = std::min(numFrames - frame, SvfFilter::kSubBlockSize);
+        if (direction_ > 0) {
+            const double remSamples = static_cast<double>(sampleEnd_) - readPosition_;
+            const int maxValid = static_cast<int>(std::ceil(remSamples / effectiveSpeed));
+            subCount = std::clamp(std::min(subCount, maxValid), 1, SvfFilter::kSubBlockSize);
+        }
+        if (direction_ < 0) {
+            const double remSamples = readPosition_ - static_cast<double>(sampleStart_);
+            const int maxValid = static_cast<int>(std::floor(remSamples / effectiveSpeed)) + 1;
+            subCount = std::clamp(std::min(subCount, maxValid), 1, SvfFilter::kSubBlockSize);
+        }
+
+        sampleSincBatch(leftBuf, rightBuf, totalLength, readPosition_ * invDecim, mipStep, subCount,
+                        cutoffScale, mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade,
+                        subL.data(), subR.data());
         const auto filterCoeffs = filter_.advanceSubBlock();
 
-        for (; frame < blockEnd; ++frame) {
+        for (int s = 0; s < subCount; ++s, ++frame) {
             if ((direction_ > 0 && readPosition_ >= static_cast<double>(sampleEnd_))
                 || (direction_ < 0 && readPosition_ < static_cast<double>(sampleStart_))
                 || envelope_.isFinished()) {
@@ -276,11 +345,8 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
                 break;
             }
 
-            const double mipPos = readPosition_ * invDecim;
-            float sampL = 0.0f;
-            float sampR = 0.0f;
-            sampleSinc(leftBuf, rightBuf, totalLength, mipPos, cutoffScale,
-                       mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, sampL, sampR);
+            float sampL = subL[static_cast<size_t>(s)];
+            float sampR = subR[static_cast<size_t>(s)];
 
             if (trimStartFadeSamples_ > 0) {
                 const double distStart = readPosition_ - static_cast<double>(sampleStart_);
@@ -303,9 +369,18 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
                 }
             }
 
-            filter_.processSample(filterCoeffs, sampL, sampR);
-            if (drive_.isActive()) {
-                drive_.process(sampL, sampR);
+            if (numChannels == 1) {
+                filter_.processSampleMono(filterCoeffs, sampL);
+                if (drive_.isActive()) {
+                    drive_.processMono(sampL);
+                }
+                sampR = sampL;
+            }
+            if (numChannels > 1) {
+                filter_.processSample(filterCoeffs, sampL, sampR);
+                if (drive_.isActive()) {
+                    drive_.process(sampL, sampR);
+                }
             }
 
             float ampEnvelope = envelope_.level();
@@ -314,12 +389,14 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
                 ampEnvelope *= 0.5f * (1.0f + std::cos(kPi * fadePhase));
             }
 
-            gainLeft_ += (targetLeft_ - gainLeft_) * gainSmooth_;
-            gainRight_ += (targetRight_ - gainRight_) * gainSmooth_;
+            if (!gainSettled) {
+                gainLeft_ += (targetLeft_ - gainLeft_) * gainSmooth_;
+                gainRight_ += (targetRight_ - gainRight_) * gainSmooth_;
+            }
             leftOut[frame] += sampL * gainLeft_ * ampEnvelope;
             rightOut[frame] += sampR * gainRight_ * ampEnvelope;
 
-            readPosition_ += effectiveSpeed * static_cast<double>(direction_);
+            readPosition_ += signedStep;
             envelope_.advance();
             if ((direction_ > 0 && readPosition_ >= static_cast<double>(sampleEnd_))
                 || (direction_ < 0 && readPosition_ < static_cast<double>(sampleStart_))

@@ -6,17 +6,38 @@
 #include <cmath>
 #include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define OPENFRUIT_HAS_SSE2 1
+#include <emmintrin.h>
+#else
+#define OPENFRUIT_HAS_SSE2 0
+#endif
+
 namespace openfruit::engine {
 
 namespace {
 
-constexpr float kPi = 3.14159265358979323846f;
 constexpr double kPiDouble = 3.14159265358979323846;
-constexpr int kSincHalfTaps = 16;
-constexpr int kSincTaps = kSincHalfTaps * 2;
-constexpr int kSincPhases = 512;
+constexpr int kFastHalfTaps = 8;
+constexpr int kFastTaps = kFastHalfTaps * 2;
+constexpr int kFastPhases = 2048;
+constexpr double kFastKaiserBeta = 6.5;
+
+constexpr int kBandHalfTaps = 16;
+constexpr int kBandTaps = kBandHalfTaps * 2;
+constexpr int kBandPhases = 1024;
+constexpr int kCutoffBands = 8;
+constexpr double kBandKaiserBeta = 6.8;
+
 constexpr int kSincLobePoints = 4096;
-constexpr double kKaiserBeta = 7.857;
+constexpr double kLobeKaiserBeta = 7.857;
+
+[[nodiscard]] inline float raisedCosFade01(float phase) noexcept {
+    const float u = phase - 0.5f;
+    const float u2 = u * u;
+    const float sinPiU = u * (3.14159265f + u2 * (-5.16771278f + u2 * (2.55016404f - u2 * 0.59926453f)));
+    return 0.5f + 0.5f * sinPiU;
+}
 
 double besselI0(double x) noexcept {
     double sum = 1.0;
@@ -33,56 +54,81 @@ double besselI0(double x) noexcept {
     return sum;
 }
 
+struct alignas(16) FastPolyRow {
+    std::array<float, kFastTaps> taps {};
+};
+
+struct alignas(16) BandPolyRow {
+    std::array<float, kBandTaps> taps {};
+};
+
 struct SincTables {
-    std::array<std::array<float, kSincTaps>, kSincPhases + 1> polyphase {};
-    std::array<float, kSincLobePoints + 1> lobe {};
+    std::array<FastPolyRow, kFastPhases + 1> fastPoly {};
+    std::array<std::array<BandPolyRow, kBandPhases + 1>, kCutoffBands> bandPoly {};
+    std::array<float, kSincLobePoints + 2> lobe {};
     std::array<float, 8> halfbandOddTaps {};
 
     SincTables() noexcept {
-        const double invI0Beta = 1.0 / besselI0(kKaiserBeta);
-        const auto windowedSinc = [invI0Beta](double u, double halfWidth) noexcept -> double {
-            if (std::abs(u) >= halfWidth) {
-                return 0.0;
-            }
-            const double norm = u / halfWidth;
-            const double windowArg = kKaiserBeta * std::sqrt(std::max(0.0, 1.0 - norm * norm));
-            const double window = besselI0(windowArg) * invI0Beta;
-            double sincVal = 1.0;
-            if (std::abs(u) >= 1e-9) {
-                sincVal = std::sin(kPiDouble * u) / (kPiDouble * u);
-            }
-            return sincVal * window;
-        };
-
-        for (int phase = 0; phase <= kSincPhases; ++phase) {
-            const double frac = static_cast<double>(phase) / static_cast<double>(kSincPhases);
+        const auto buildRow = [](double frac, int numTaps, int halfTaps, double cutoff, double beta, float* dst) noexcept {
+            const double invI0 = 1.0 / besselI0(beta);
             double weightSum = 0.0;
-            std::array<double, kSincTaps> raw {};
-            for (int tap = 0; tap < kSincTaps; ++tap) {
-                const double offset = static_cast<double>(tap - kSincHalfTaps + 1) - frac;
-                const double weight = windowedSinc(offset, static_cast<double>(kSincHalfTaps));
+            std::array<double, kBandTaps> raw {};
+            for (int tap = 0; tap < numTaps; ++tap) {
+                const double offset = static_cast<double>(tap - halfTaps + 1) - frac;
+                double weight = 0.0;
+                if (std::abs(offset) < static_cast<double>(halfTaps)) {
+                    const double norm = offset / static_cast<double>(halfTaps);
+                    const double window = besselI0(beta * std::sqrt(std::max(0.0, 1.0 - norm * norm))) * invI0;
+                    const double u = offset * cutoff;
+                    const double sincVal = (std::abs(u) >= 1e-9)
+                        ? (std::sin(kPiDouble * u) / (kPiDouble * u))
+                        : 1.0;
+                    weight = sincVal * window;
+                }
                 raw[static_cast<size_t>(tap)] = weight;
                 weightSum += weight;
             }
             const double invSum = (std::abs(weightSum) > 1e-12) ? (1.0 / weightSum) : 0.0;
-            for (int tap = 0; tap < kSincTaps; ++tap) {
-                polyphase[static_cast<size_t>(phase)][static_cast<size_t>(tap)] =
-                    static_cast<float>(raw[static_cast<size_t>(tap)] * invSum);
+            for (int tap = 0; tap < numTaps; ++tap) {
+                dst[tap] = static_cast<float>(raw[static_cast<size_t>(tap)] * invSum);
+            }
+        };
+
+        for (int phase = 0; phase <= kFastPhases; ++phase) {
+            const double frac = static_cast<double>(phase) / static_cast<double>(kFastPhases);
+            buildRow(frac, kFastTaps, kFastHalfTaps, 1.0, kFastKaiserBeta, fastPoly[static_cast<size_t>(phase)].taps.data());
+        }
+
+        for (int band = 0; band < kCutoffBands; ++band) {
+            const double cutoff = 0.5 + static_cast<double>(band) * (0.5 / static_cast<double>(kCutoffBands));
+            for (int phase = 0; phase <= kBandPhases; ++phase) {
+                const double frac = static_cast<double>(phase) / static_cast<double>(kBandPhases);
+                buildRow(frac, kBandTaps, kBandHalfTaps, cutoff, kBandKaiserBeta,
+                         bandPoly[static_cast<size_t>(band)][static_cast<size_t>(phase)].taps.data());
             }
         }
 
+        const double invI0Lobe = 1.0 / besselI0(kLobeKaiserBeta);
         for (int idx = 0; idx <= kSincLobePoints; ++idx) {
             const double u = (static_cast<double>(idx) / static_cast<double>(kSincLobePoints))
-                           * static_cast<double>(kSincHalfTaps);
-            lobe[static_cast<size_t>(idx)] = static_cast<float>(windowedSinc(u, static_cast<double>(kSincHalfTaps)));
+                           * static_cast<double>(kBandHalfTaps);
+            double val = 0.0;
+            if (u < static_cast<double>(kBandHalfTaps)) {
+                const double norm = u / static_cast<double>(kBandHalfTaps);
+                const double window = besselI0(kLobeKaiserBeta * std::sqrt(std::max(0.0, 1.0 - norm * norm))) * invI0Lobe;
+                const double sincVal = (u >= 1e-9) ? (std::sin(kPiDouble * u) / (kPiDouble * u)) : 1.0;
+                val = sincVal * window;
+            }
+            lobe[static_cast<size_t>(idx)] = static_cast<float>(val);
         }
+        lobe[kSincLobePoints + 1] = 0.0f;
 
         double oddSum = 0.0;
         std::array<double, 8> oddRaw {};
         for (int k = 0; k < 8; ++k) {
             const int tapOffset = 2 * k + 1;
             const double norm = static_cast<double>(tapOffset) / 16.0;
-            const double window = besselI0(kKaiserBeta * std::sqrt(std::max(0.0, 1.0 - norm * norm))) * invI0Beta;
+            const double window = besselI0(kLobeKaiserBeta * std::sqrt(std::max(0.0, 1.0 - norm * norm))) * invI0Lobe;
             const double sincVal = std::sin(0.5 * kPiDouble * static_cast<double>(tapOffset))
                                  / (kPiDouble * static_cast<double>(tapOffset));
             oddRaw[static_cast<size_t>(k)] = sincVal * window;
@@ -96,6 +142,100 @@ struct SincTables {
 };
 
 const SincTables kSincTables {};
+
+#if OPENFRUIT_HAS_SSE2
+[[nodiscard]] inline float hsumPs(__m128 v) noexcept {
+    const __m128 shuf = _mm_shuffle_ps(v, v, _MM_SHUFFLE(2, 3, 0, 1));
+    const __m128 sums = _mm_add_ps(v, shuf);
+    const __m128 hi = _mm_movehl_ps(shuf, sums);
+    return _mm_cvtss_f32(_mm_add_ss(sums, hi));
+}
+#endif
+
+inline void dot16Direct(const float* srcL,
+                        const float* srcR,
+                        bool stereo,
+                        const float* row,
+                        float& outL,
+                        float& outR) noexcept {
+#if OPENFRUIT_HAS_SSE2
+    const __m128 w0 = _mm_load_ps(row + 0);
+    const __m128 w1 = _mm_load_ps(row + 4);
+    const __m128 w2 = _mm_load_ps(row + 8);
+    const __m128 w3 = _mm_load_ps(row + 12);
+    const __m128 accL = _mm_add_ps(
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcL + 0), w0), _mm_mul_ps(_mm_loadu_ps(srcL + 4), w1)),
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcL + 8), w2), _mm_mul_ps(_mm_loadu_ps(srcL + 12), w3)));
+    outL = hsumPs(accL);
+    if (!stereo) {
+        outR = outL;
+        return;
+    }
+    const __m128 accR = _mm_add_ps(
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcR + 0), w0), _mm_mul_ps(_mm_loadu_ps(srcR + 4), w1)),
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcR + 8), w2), _mm_mul_ps(_mm_loadu_ps(srcR + 12), w3)));
+    outR = hsumPs(accR);
+#else
+    float l0 = 0.0f, l1 = 0.0f, l2 = 0.0f, l3 = 0.0f;
+    float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
+    for (int i = 0; i < 16; i += 4) {
+        l0 += srcL[i + 0] * row[i + 0];
+        l1 += srcL[i + 1] * row[i + 1];
+        l2 += srcL[i + 2] * row[i + 2];
+        l3 += srcL[i + 3] * row[i + 3];
+        if (stereo) {
+            r0 += srcR[i + 0] * row[i + 0];
+            r1 += srcR[i + 1] * row[i + 1];
+            r2 += srcR[i + 2] * row[i + 2];
+            r3 += srcR[i + 3] * row[i + 3];
+        }
+    }
+    outL = (l0 + l1) + (l2 + l3);
+    outR = stereo ? ((r0 + r1) + (r2 + r3)) : outL;
+#endif
+}
+
+inline void dot32Direct(const float* srcL,
+                        const float* srcR,
+                        bool stereo,
+                        const float* row,
+                        float& outL,
+                        float& outR) noexcept {
+#if OPENFRUIT_HAS_SSE2
+    const __m128 w0 = _mm_load_ps(row + 0);
+    const __m128 w1 = _mm_load_ps(row + 4);
+    const __m128 w2 = _mm_load_ps(row + 8);
+    const __m128 w3 = _mm_load_ps(row + 12);
+    const __m128 w4 = _mm_load_ps(row + 16);
+    const __m128 w5 = _mm_load_ps(row + 20);
+    const __m128 w6 = _mm_load_ps(row + 24);
+    const __m128 w7 = _mm_load_ps(row + 28);
+    const __m128 accL0 = _mm_add_ps(
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcL + 0), w0), _mm_mul_ps(_mm_loadu_ps(srcL + 4), w1)),
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcL + 8), w2), _mm_mul_ps(_mm_loadu_ps(srcL + 12), w3)));
+    const __m128 accL1 = _mm_add_ps(
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcL + 16), w4), _mm_mul_ps(_mm_loadu_ps(srcL + 20), w5)),
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcL + 24), w6), _mm_mul_ps(_mm_loadu_ps(srcL + 28), w7)));
+    outL = hsumPs(_mm_add_ps(accL0, accL1));
+    if (!stereo) {
+        outR = outL;
+        return;
+    }
+    const __m128 accR0 = _mm_add_ps(
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcR + 0), w0), _mm_mul_ps(_mm_loadu_ps(srcR + 4), w1)),
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcR + 8), w2), _mm_mul_ps(_mm_loadu_ps(srcR + 12), w3)));
+    const __m128 accR1 = _mm_add_ps(
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcR + 16), w4), _mm_mul_ps(_mm_loadu_ps(srcR + 20), w5)),
+        _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(srcR + 24), w6), _mm_mul_ps(_mm_loadu_ps(srcR + 28), w7)));
+    outR = hsumPs(_mm_add_ps(accR0, accR1));
+#else
+    float lA = 0.0f, rA = 0.0f, lB = 0.0f, rB = 0.0f;
+    dot16Direct(srcL, srcR, stereo, row, lA, rA);
+    dot16Direct(srcL + 16, stereo ? (srcR + 16) : srcL, stereo, row + 16, lB, rB);
+    outL = lA + lB;
+    outR = stereo ? (rA + rB) : outL;
+#endif
+}
 
 } // namespace
 
@@ -165,20 +305,23 @@ void sampleSinc(const float* leftBuf,
                 float& outLeft,
                 float& outRight) noexcept {
     const bool stereo = (rightBuf != nullptr && rightBuf != leftBuf);
+    const int64_t validStart = std::max<int64_t>(0, regionStart);
+    const int64_t validEnd = std::min<int64_t>(length, regionEnd);
+    const int64_t innerStart = validStart + std::max(0, startFadeLen);
+    const int64_t innerEnd = validEnd - std::max(0, endFadeLen);
+    const float invStartFade = (startFadeLen > 0) ? (1.0f / static_cast<float>(startFadeLen)) : 0.0f;
+    const float invEndFade = (endFadeLen > 0) ? (1.0f / static_cast<float>(endFadeLen)) : 0.0f;
 
-    // Clamp outside the trimmed region to zero so untrimmed audio never bleeds across trim boundaries.
-    const auto computeWindowGain = [length, regionStart, regionEnd, startFadeLen, endFadeLen](int64_t idx) noexcept -> float {
-        if (idx < 0 || idx >= length || idx < regionStart || idx >= regionEnd) {
+    const auto computeWindowGain = [&](int64_t idx) noexcept -> float {
+        if (idx < validStart || idx >= validEnd) {
             return 0.0f;
         }
         float gain = 1.0f;
         if (startFadeLen > 0 && idx - regionStart < startFadeLen) {
-            const float phase = static_cast<float>(idx - regionStart) / static_cast<float>(startFadeLen);
-            gain *= 0.5f * (1.0f - std::cos(kPi * phase));
+            gain *= raisedCosFade01(static_cast<float>(idx - regionStart) * invStartFade);
         }
         if (endFadeLen > 0 && (regionEnd - 1 - idx) < endFadeLen) {
-            const float phase = static_cast<float>(regionEnd - 1 - idx) / static_cast<float>(endFadeLen);
-            gain *= 0.5f * (1.0f - std::cos(kPi * phase));
+            gain *= raisedCosFade01(static_cast<float>(regionEnd - 1 - idx) * invEndFade);
         }
         return gain;
     };
@@ -186,24 +329,39 @@ void sampleSinc(const float* leftBuf,
     if (cutoffScale >= 0.999999) {
         const int64_t baseIndex = static_cast<int64_t>(std::floor(pos));
         const double frac = pos - static_cast<double>(baseIndex);
-        const double scaledPhase = frac * static_cast<double>(kSincPhases);
-        const int phaseIdx = std::clamp(static_cast<int>(scaledPhase), 0, kSincPhases - 1);
-        const float phaseLerp = static_cast<float>(scaledPhase - static_cast<double>(phaseIdx));
-        const auto& rowA = kSincTables.polyphase[static_cast<size_t>(phaseIdx)];
-        const auto& rowB = kSincTables.polyphase[static_cast<size_t>(phaseIdx + 1)];
+
+        if (frac <= 1.0e-7) {
+            const float gain = computeWindowGain(baseIndex);
+            if (gain == 0.0f) {
+                outLeft = 0.0f;
+                outRight = 0.0f;
+                return;
+            }
+            outLeft = leftBuf[baseIndex] * gain;
+            outRight = stereo ? (rightBuf[baseIndex] * gain) : outLeft;
+            return;
+        }
+
+        const int phaseIdx = std::clamp(
+            static_cast<int>(frac * static_cast<double>(kFastPhases) + 0.5), 0, kFastPhases);
+        const float* row = kSincTables.fastPoly[static_cast<size_t>(phaseIdx)].taps.data();
+        const int64_t firstTap = baseIndex - kFastHalfTaps + 1;
+
+        if (firstTap >= innerStart && firstTap + kFastTaps <= innerEnd) {
+            dot16Direct(leftBuf + firstTap, stereo ? (rightBuf + firstTap) : leftBuf,
+                        stereo, row, outLeft, outRight);
+            return;
+        }
 
         float sumL = 0.0f;
         float sumR = 0.0f;
-        const int64_t firstTap = baseIndex - kSincHalfTaps + 1;
-        for (int tap = 0; tap < kSincTaps; ++tap) {
+        for (int tap = 0; tap < kFastTaps; ++tap) {
             const int64_t idx = firstTap + tap;
             const float gain = computeWindowGain(idx);
             if (gain == 0.0f) {
                 continue;
             }
-            const float weight = (rowA[static_cast<size_t>(tap)]
-                               + phaseLerp * (rowB[static_cast<size_t>(tap)] - rowA[static_cast<size_t>(tap)]))
-                               * gain;
+            const float weight = row[tap] * gain;
             sumL += leftBuf[idx] * weight;
             if (stereo) {
                 sumR += rightBuf[idx] * weight;
@@ -214,25 +372,71 @@ void sampleSinc(const float* leftBuf,
         return;
     }
 
+    if (cutoffScale >= 0.5) {
+        const int64_t baseIndex = static_cast<int64_t>(std::floor(pos));
+        const double frac = pos - static_cast<double>(baseIndex);
+        const int bandIdx = std::clamp(
+            static_cast<int>((cutoffScale - 0.5) * static_cast<double>(kCutoffBands * 2)), 0, kCutoffBands - 1);
+        const int phaseIdx = std::clamp(
+            static_cast<int>(frac * static_cast<double>(kBandPhases) + 0.5), 0, kBandPhases);
+        const float* row = kSincTables.bandPoly[static_cast<size_t>(bandIdx)][static_cast<size_t>(phaseIdx)].taps.data();
+        const int64_t firstTap = baseIndex - kBandHalfTaps + 1;
+
+        if (firstTap >= innerStart && firstTap + kBandTaps <= innerEnd) {
+            dot32Direct(leftBuf + firstTap, stereo ? (rightBuf + firstTap) : leftBuf,
+                        stereo, row, outLeft, outRight);
+            return;
+        }
+
+        float sumL = 0.0f;
+        float sumR = 0.0f;
+        float weightTotal = 0.0f;
+        for (int tap = 0; tap < kBandTaps; ++tap) {
+            const float rawWeight = row[tap];
+            weightTotal += rawWeight;
+            const int64_t idx = firstTap + tap;
+            const float gain = computeWindowGain(idx);
+            if (gain == 0.0f) {
+                continue;
+            }
+            const float weight = rawWeight * gain;
+            sumL += leftBuf[idx] * weight;
+            if (stereo) {
+                sumR += rightBuf[idx] * weight;
+            }
+        }
+        if (weightTotal <= 1e-9f) {
+            outLeft = 0.0f;
+            outRight = 0.0f;
+            return;
+        }
+        const float invW = 1.0f / weightTotal;
+        outLeft = sumL * invW;
+        outRight = stereo ? (sumR * invW) : outLeft;
+        return;
+    }
+
     const double clampedScale = std::clamp(cutoffScale, 1.0 / 32.0, 1.0);
-    const double radius = static_cast<double>(kSincHalfTaps) / clampedScale;
+    const double radius = static_cast<double>(kBandHalfTaps) / clampedScale;
     const int64_t firstIdx = static_cast<int64_t>(std::ceil(pos - radius));
     const int64_t lastIdx = static_cast<int64_t>(std::floor(pos + radius));
-    const double lobeScale = clampedScale * (static_cast<double>(kSincLobePoints) / static_cast<double>(kSincHalfTaps));
+    const double lobeScale = clampedScale * (static_cast<double>(kSincLobePoints) / static_cast<double>(kBandHalfTaps));
+    const float lobeScaleF = static_cast<float>(lobeScale);
+    const float* lobeData = kSincTables.lobe.data();
 
     float sumL = 0.0f;
     float sumR = 0.0f;
     float weightTotal = 0.0f;
-    for (int64_t idx = firstIdx; idx <= lastIdx; ++idx) {
-        const double tablePos = std::abs(static_cast<double>(idx) - pos) * lobeScale;
-        if (tablePos >= static_cast<double>(kSincLobePoints)) {
+    float signedPos = static_cast<float>((static_cast<double>(firstIdx) - pos) * lobeScale);
+    for (int64_t idx = firstIdx; idx <= lastIdx; ++idx, signedPos += lobeScaleF) {
+        const float tablePos = std::abs(signedPos);
+        if (tablePos >= static_cast<float>(kSincLobePoints)) {
             continue;
         }
         const int lobeIdx = static_cast<int>(tablePos);
-        const float lobeFrac = static_cast<float>(tablePos - static_cast<double>(lobeIdx));
-        const float w0 = kSincTables.lobe[static_cast<size_t>(lobeIdx)];
-        const float w1 = kSincTables.lobe[static_cast<size_t>(lobeIdx + 1)];
-        const float rawWeight = w0 + lobeFrac * (w1 - w0);
+        const float lobeFrac = tablePos - static_cast<float>(lobeIdx);
+        const float w0 = lobeData[lobeIdx];
+        const float rawWeight = w0 + lobeFrac * (lobeData[lobeIdx + 1] - w0);
         weightTotal += rawWeight;
 
         const float gain = computeWindowGain(idx);
@@ -253,6 +457,72 @@ void sampleSinc(const float* leftBuf,
     const float invWeightTotal = 1.0f / weightTotal;
     outLeft = sumL * invWeightTotal;
     outRight = stereo ? (sumR * invWeightTotal) : outLeft;
+}
+
+void sampleSincBatch(const float* leftBuf,
+                     const float* rightBuf,
+                     int64_t length,
+                     double startPos,
+                     double stepPos,
+                     int count,
+                     double cutoffScale,
+                     int64_t regionStart,
+                     int64_t regionEnd,
+                     int startFadeLen,
+                     int endFadeLen,
+                     float* outLeft,
+                     float* outRight) noexcept {
+    if (count <= 0) {
+        return;
+    }
+    const bool stereo = (rightBuf != nullptr && rightBuf != leftBuf);
+    const int64_t validStart = std::max<int64_t>(0, regionStart);
+    const int64_t validEnd = std::min<int64_t>(length, regionEnd);
+    const int64_t innerStart = validStart + std::max(0, startFadeLen);
+    const int64_t innerEnd = validEnd - std::max(0, endFadeLen);
+    const double endPos = startPos + stepPos * static_cast<double>(count - 1);
+    const int64_t minBase = static_cast<int64_t>(std::floor(std::min(startPos, endPos)));
+    const int64_t maxBase = static_cast<int64_t>(std::floor(std::max(startPos, endPos)));
+
+    if (cutoffScale >= 0.999999 && minBase - kFastHalfTaps + 1 >= innerStart
+        && maxBase - kFastHalfTaps + 1 + kFastTaps <= innerEnd) {
+        double pos = startPos;
+        for (int i = 0; i < count; ++i, pos += stepPos) {
+            const int64_t baseIndex = static_cast<int64_t>(pos);
+            const double frac = pos - static_cast<double>(baseIndex);
+            const int phaseIdx = static_cast<int>(frac * static_cast<double>(kFastPhases) + 0.5);
+            const float* row = kSincTables.fastPoly[static_cast<size_t>(phaseIdx)].taps.data();
+            const int64_t firstTap = baseIndex - kFastHalfTaps + 1;
+            dot16Direct(leftBuf + firstTap, stereo ? (rightBuf + firstTap) : leftBuf,
+                        stereo, row, outLeft[i], outRight[i]);
+        }
+        return;
+    }
+
+    if (cutoffScale >= 0.5 && cutoffScale < 0.999999
+        && minBase - kBandHalfTaps + 1 >= innerStart
+        && maxBase - kBandHalfTaps + 1 + kBandTaps <= innerEnd) {
+        const int bandIdx = std::clamp(
+            static_cast<int>((cutoffScale - 0.5) * static_cast<double>(kCutoffBands * 2)), 0, kCutoffBands - 1);
+        const auto& bandTable = kSincTables.bandPoly[static_cast<size_t>(bandIdx)];
+        double pos = startPos;
+        for (int i = 0; i < count; ++i, pos += stepPos) {
+            const int64_t baseIndex = static_cast<int64_t>(pos);
+            const double frac = pos - static_cast<double>(baseIndex);
+            const int phaseIdx = static_cast<int>(frac * static_cast<double>(kBandPhases) + 0.5);
+            const float* row = bandTable[static_cast<size_t>(phaseIdx)].taps.data();
+            const int64_t firstTap = baseIndex - kBandHalfTaps + 1;
+            dot32Direct(leftBuf + firstTap, stereo ? (rightBuf + firstTap) : leftBuf,
+                        stereo, row, outLeft[i], outRight[i]);
+        }
+        return;
+    }
+
+    double pos = startPos;
+    for (int i = 0; i < count; ++i, pos += stepPos) {
+        sampleSinc(leftBuf, rightBuf, length, pos, cutoffScale,
+                   regionStart, regionEnd, startFadeLen, endFadeLen, outLeft[i], outRight[i]);
+    }
 }
 
 } // namespace dsp

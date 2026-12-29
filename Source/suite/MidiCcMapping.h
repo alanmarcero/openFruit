@@ -55,10 +55,12 @@ public:
     {
         if (raw == nullptr)
             return 0.0f;
+        if (!hasAnyOverride_.load(std::memory_order_relaxed))
+            return raw->load(std::memory_order_relaxed);
         const auto found = byRaw_.find(raw);
         if (found != byRaw_.end())
             return found->second->effectiveValue();
-        return raw->load();
+        return raw->load(std::memory_order_relaxed);
     }
 
     float valueFor(juce::StringRef id) const noexcept
@@ -181,8 +183,10 @@ public:
             if (entry->binding.compare_exchange_strong(binding, {cc, mapped}))
                 applied = true;
         }
-        if (applied)
+        if (applied) {
+            hasAnyOverride_.store(true, std::memory_order_relaxed);
             revision_.fetch_add(1, std::memory_order_relaxed);
+        }
         return applied;
     }
 
@@ -200,6 +204,7 @@ public:
     {
         for (const auto &entry : entries_)
             entry->clearOverride();
+        hasAnyOverride_.store(false, std::memory_order_relaxed);
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -317,6 +322,7 @@ public:
             if (!externalLocks)
                 entry->locked.store(false, std::memory_order_relaxed);
         }
+        hasAnyOverride_.store(false, std::memory_order_relaxed);
         for (const auto &mapping : state.getChildWithName("MidiCcMappings")) {
             if (!mapping.hasType("Mapping"))
                 continue;
@@ -364,6 +370,7 @@ public:
             entry->binding.store({-1, kUnsetValue});
             entry->range.store({0.0f, 1.0f, 0.0f, false});
         }
+        hasAnyOverride_.store(false, std::memory_order_relaxed);
         for (const auto &mapping : tree.getChildWithName("MidiCcMappings")) {
             if (!mapping.hasType("Mapping"))
                 continue;
@@ -757,6 +764,7 @@ private:
 
     juce::AudioProcessor &processor_;
     std::atomic<std::uint32_t> revision_{0};
+    std::atomic<bool> hasAnyOverride_{false};
     std::atomic<int> learnIndex_{-1};
     float copiedNorm_ = 0.0f;
     bool hasCopiedNorm_ = false;

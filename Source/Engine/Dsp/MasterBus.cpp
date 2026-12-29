@@ -9,6 +9,7 @@ namespace {
 
 // Limiter ceiling at -0.3 dBFS with a +-1.2 dB soft knee (-1.5 dBFS knee start).
 constexpr float kLimiterCeilingDb = -0.3f;
+constexpr float kLimiterCeilingLinear = 0.96605088f; // 10^(-0.3 / 20)
 constexpr float kLimiterHalfKneeDb = 1.2f;
 constexpr float kLimiterKneeStartDb = kLimiterCeilingDb - kLimiterHalfKneeDb;
 constexpr float kLimiterKneeEndDb = kLimiterCeilingDb + kLimiterHalfKneeDb;
@@ -54,6 +55,35 @@ void MasterBus::setOutputDb(float decibels) noexcept {
 void MasterBus::process(float* left, float* right, int numSamples, float masterVolumeTarget) noexcept {
     const float safeTargetVol = std::clamp(std::isfinite(masterVolumeTarget) ? masterVolumeTarget : 1.0f, 0.0f, 2.0f);
 
+    if (outputGainRampRemaining_ == 0
+        && std::abs(safeTargetVol - masterVolumeCurrent_) <= 1.0e-6f
+        && limiterEnvGain_ >= 0.999999f) {
+        masterVolumeCurrent_ = safeTargetVol;
+        limiterEnvGain_ = 1.0f;
+        const float preGain = masterVolumeCurrent_ * outputGainCurrent_;
+        float maxAbs = 0.0f;
+        bool allFinite = true;
+        for (int frame = 0; frame < numSamples; ++frame) {
+            const float l = left[frame];
+            const float r = right[frame];
+            if (!std::isfinite(l) || !std::isfinite(r)) {
+                allFinite = false;
+                break;
+            }
+            maxAbs = std::max(maxAbs, std::max(std::abs(l), std::abs(r)));
+        }
+        if (allFinite && maxAbs * preGain <= kLimiterKneeStartLinear) {
+            if (maxAbs == 0.0f || std::abs(preGain - 1.0f) <= 1.0e-7f) {
+                return;
+            }
+            for (int frame = 0; frame < numSamples; ++frame) {
+                left[frame] *= preGain;
+                right[frame] *= preGain;
+            }
+            return;
+        }
+    }
+
     for (int frame = 0; frame < numSamples; ++frame) {
         masterVolumeCurrent_ += masterVolumeAlpha_ * (safeTargetVol - masterVolumeCurrent_);
         if (outputGainRampRemaining_ > 0) {
@@ -73,12 +103,12 @@ void MasterBus::process(float* left, float* right, int numSamples, float masterV
         if (instantPeak > kLimiterKneeStartLinear) {
             const float peakDb = 20.0f * std::log10(std::max(instantPeak, 1.0e-6f));
             if (peakDb >= kLimiterKneeEndDb) {
-                instantGain = std::pow(10.0f, (kLimiterCeilingDb - peakDb) * 0.05f);
+                instantGain = kLimiterCeilingLinear / instantPeak;
             }
             if (peakDb > kLimiterKneeStartDb && peakDb < kLimiterKneeEndDb) {
                 const float delta = peakDb - kLimiterKneeStartDb;
                 const float gainDb = -(delta * delta) / (4.0f * kLimiterHalfKneeDb);
-                instantGain = std::pow(10.0f, gainDb * 0.05f);
+                instantGain = std::exp2(gainDb * 0.16609640f);
             }
         }
         const float coeff = (instantGain < limiterEnvGain_) ? limiterAttackCoeff_ : limiterReleaseCoeff_;
