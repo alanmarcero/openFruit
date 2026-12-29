@@ -57,7 +57,7 @@ inline Palette getPalette(engine::Theme theme) noexcept {
                 .danger = {},
             });
 
-        case engine::Theme::FruityClassic:
+        case engine::Theme::CitrusClassic:
             return withDerived(Palette {
                 .background = juce::Colour(0xff18181a),
                 .panel = juce::Colour(0xff222326),

@@ -18,7 +18,7 @@ Each track plays 4-voice polyphony through a Kaiser-windowed polyphase sinc resa
 
 The built-in Citrus kit provides 16 synthesised one-shots (kick, snare, clap, closed and open hats, rim, two toms, shaker, sub bass, bell, chord stab, wooden pluck, metal hit, zap and ride) and 5 factory kits (`Citrus`, `Blank`, `Syncopated Hats`, `Halftime`, `Tom Fill`). The sample browser reads WAV/BWF, AIFF/AIFC, MP3, FLAC, Ogg Vorbis and other OS-supported formats, estimates each file's pitch and length in the background, and supports folder drops, search, root-tone filtering, sorting, Autoplay and Preview. You can also drop audio files straight onto a track. Saved DAW sessions embed loaded samples as deduplicated FLAC data. The browser remembers pinned and recent folders (Folders menu, Up, Back), its sort order and Autoplay between sessions. Each track slot keeps its own folder, search, tone filter and sort; clicking `<` or `>` beside a track's sample in the rack or inspector, pressing the Left or Right arrow keys from the main view, or scrolling over a sample pad steps through that slot's folder with those filters applied (or through the built-in kit samples before a folder is chosen). Autoplay stops when you change samples or leave the browser, and Level match lowers loud samples to -8 dBFS so they sit with the Citrus kit. Auto root plays a sample at its natural pitch in octave 3 (C3 when the tone is unclear). Level, Pan, Drive and Pitch changes apply to a sample that is already playing.
 
-Workflow tools include Undo/Redo (`Ctrl/Cmd+Z`, `Shift+Ctrl/Cmd+Z`), A/B slots (`A>B`, `B>A`), four colour themes (`Cyberpunk Neon`, `Fruity Classic`, `Synthwave Outrun`, `Acid Matrix`), searchable user kits with favourites under `Documents/Alan Marcero/openFruit/Presets`, a patch library with banks and import/export, and a right-click menu on every control with `Lock Param`, MIDI CC assignment (0-127, saved per instance) and a value list.
+Workflow tools include Undo/Redo (`Ctrl/Cmd+Z`, `Shift+Ctrl/Cmd+Z`), A/B slots (`A>B`, `B>A`), four colour themes (`Cyberpunk Neon`, `Citrus Classic`, `Synthwave Outrun`, `Acid Matrix`), searchable user kits with favourites under `Documents/Alan Marcero/openFruit/Presets`, a patch library with banks and import/export, and a right-click menu on every control with `Lock Param`, MIDI CC assignment (0-127, saved per instance) and a value list.
 
 ## Pads
 
@@ -59,10 +59,10 @@ The sample browser with pitch and length estimates:
 
 ![openFruit sample browser](assets/openFruit-browser-screenshot.png)
 
-The four colour themes (`Cyberpunk Neon`, `Fruity Classic`, `Synthwave Outrun`, `Acid Matrix`):
+The four colour themes (`Cyberpunk Neon`, `Citrus Classic`, `Synthwave Outrun`, `Acid Matrix`):
 
 ![Cyberpunk Neon](assets/openFruit-theme-0.png)
-![Fruity Classic](assets/openFruit-theme-1.png)
+![Citrus Classic](assets/openFruit-theme-1.png)
 ![Synthwave Outrun](assets/openFruit-theme-2.png)
 ![Acid Matrix](assets/openFruit-theme-3.png)
 

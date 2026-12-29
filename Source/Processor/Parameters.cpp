@@ -169,7 +169,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
 
     const juce::StringArray pageChoices { "Page A", "Page B", "Page C", "Page D" };
     const juce::StringArray trackCountChoices { "4 Tracks", "8 Tracks", "12 Tracks", "16 Tracks" };
-    const juce::StringArray themeChoices { "Cyberpunk Neon", "Fruity Classic", "Synthwave Outrun", "Acid Matrix" };
+    const juce::StringArray themeChoices { "Cyberpunk Neon", "Citrus Classic", "Synthwave Outrun", "Acid Matrix" };
     const juce::StringArray timingChoices { "1/16", "1/32", "1/64" };
     const juce::StringArray keyChoices { "Off", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 

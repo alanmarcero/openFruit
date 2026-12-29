@@ -31,9 +31,9 @@ inline constexpr std::array<double, 3> kStepsPerQuarter { 4.0, 8.0, 16.0 };
 // What plays a track: its step pattern (with the transport), or MIDI notes on its MIDI channel.
 enum class TrackMode : int { Sequence = 0, MidiInput = 1 };
 
-enum class Theme : int { CyberpunkNeon = 0, FruityClassic = 1, SynthwaveOutrun = 2, AcidMatrix = 3 };
+enum class Theme : int { CyberpunkNeon = 0, CitrusClassic = 1, SynthwaveOutrun = 2, AcidMatrix = 3 };
 
-inline constexpr std::array<const char*, 4> kThemeNames { "Cyberpunk Neon", "Fruity Classic", "Synthwave Outrun",
+inline constexpr std::array<const char*, 4> kThemeNames { "Cyberpunk Neon", "Citrus Classic", "Synthwave Outrun",
                                                           "Acid Matrix" };
 
 struct StepData {
