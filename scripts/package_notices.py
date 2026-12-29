@@ -11,6 +11,12 @@ for pattern in ("README*", "LICENSE*", "NOTICE*", "THIRD_PARTY*"):
         if source.is_file():
             shutil.copy2(source, package / source.name)
 
+for source in Path("licenses").glob("*"):
+    if source.is_file():
+        target = package / "licenses" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
 for source in Path("assets/fonts").glob("OFL-*.txt"):
     target = package / "licenses" / "fonts" / source.name
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -27,6 +33,12 @@ if (juce / "LICENSE.md").is_file():
     for source in juce.rglob("*"):
         if source.is_file() and any(word in source.name.lower() for word in ("license", "licence", "copying", "notice", "copyright")):
             target = package / "licenses" / "JUCE" / source.relative_to(juce)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    for relative in ("modules/juce_graphics/image_formats/jpglib/README", "modules/juce_core/zip/zlib/README", "modules/juce_opengl/opengl/juce_gl.h", "modules/juce_box2d/box2d/Box2D.h"):
+        source = juce / relative
+        if source.is_file():
+            target = package / "licenses" / "JUCE" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
 
