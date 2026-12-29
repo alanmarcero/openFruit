@@ -51,15 +51,15 @@ endif()
 
 # Engine media: decoding, pitch analysis, tone cache, factory kits.
 file(GLOB OF_MEDIA_SOURCES CONFIGURE_DEPENDS Source/Engine/Media/*.cpp)
-add_library(openfruit_media STATIC ${OF_MEDIA_SOURCES})
-set_target_properties(openfruit_media PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_compile_definitions(openfruit_media PUBLIC
+add_library(openfruit_media INTERFACE)
+target_sources(openfruit_media INTERFACE ${OF_MEDIA_SOURCES})
+target_compile_definitions(openfruit_media INTERFACE
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_USE_FLAC=1
     JUCE_USE_OGGVORBIS=1
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0)
-target_link_libraries(openfruit_media PUBLIC
+target_link_libraries(openfruit_media INTERFACE
     openfruit_dsp
     juce::juce_audio_formats
     juce::juce_audio_basics
