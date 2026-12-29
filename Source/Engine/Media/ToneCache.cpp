@@ -8,7 +8,14 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cctype>
+#include <cerrno>
+#include <cstdlib>
+#include <concepts>
 #include <cstring>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 #include <fstream>
 #include <string_view>
 #include <system_error>
@@ -23,7 +30,7 @@ constexpr const char* kCacheHeaderV2 = "# openFruit Tone Cache TSV Format v2";
 constexpr uintmax_t kMaxCacheFileBytes = 64u * 1024u * 1024u;
 constexpr size_t kMaxLineLength = 65536;
 
-template <typename Number>
+template <std::integral Number>
 bool parseNumber(std::string_view text, Number& out) noexcept {
     if (text.empty()) {
         return false;
@@ -31,15 +38,43 @@ bool parseNumber(std::string_view text, Number& out) noexcept {
     const char* begin = text.data();
     const char* end = begin + text.size();
     const auto [ptr, ec] = std::from_chars(begin, end, out);
+    return ec == std::errc{} && ptr == end;
+}
+
+template <std::floating_point Number>
+bool parseNumber(std::string_view text, Number& out) noexcept {
+    if (text.empty()) {
+        return false;
+    }
+#if defined(__APPLE__)
+    if (text.size() >= 64
+        || std::isspace(static_cast<unsigned char>(text.front()))
+        || text.front() == '+') {
+        return false;
+    }
+    std::array<char, 64> buf {};
+    std::memcpy(buf.data(), text.data(), text.size());
+    static const locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    char* endPtr = nullptr;
+    errno = 0;
+    const double parsed = strtod_l(buf.data(), &endPtr, cLocale);
+    if (errno == ERANGE || endPtr != buf.data() + text.size()) {
+        return false;
+    }
+    out = std::isfinite(parsed) ? static_cast<Number>(parsed) : Number { 0 };
+    return true;
+#else
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, out);
     if (ec != std::errc{} || ptr != end) {
         return false;
     }
-    if constexpr (std::is_floating_point_v<Number>) {
-        if (!std::isfinite(out)) {
-            out = Number { 0 };
-        }
+    if (!std::isfinite(out)) {
+        out = Number { 0 };
     }
     return true;
+#endif
 }
 
 template <typename Number>
