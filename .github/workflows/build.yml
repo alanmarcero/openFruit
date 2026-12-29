@@ -153,7 +153,7 @@ jobs:
             libxrender-dev libglu1-mesa-dev mesa-common-dev
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-mcx16"
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-mcx16" -DCMAKE_CXX_STANDARD_LIBRARIES="-latomic"
 
       - name: Build
         run: cmake --build build --config Release --parallel 2
