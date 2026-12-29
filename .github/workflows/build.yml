@@ -8,12 +8,16 @@ on:
       release_tag:
         description: Optional release tag to build and upload into
         default: ''
+      only_linux:
+        description: Build Linux only
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.only_linux && '-linux' || '' }}
   cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
 
 env:
@@ -21,6 +25,7 @@ env:
 
 jobs:
   macos:
+    if: ${{ !inputs.only_linux }}
     runs-on: macos-15
     permissions:
       contents: write
@@ -77,6 +82,7 @@ jobs:
           exit 1
 
   windows:
+    if: ${{ !inputs.only_linux }}
     runs-on: windows-latest
     permissions:
       contents: write
@@ -147,10 +153,10 @@ jobs:
             libxrender-dev libglu1-mesa-dev mesa-common-dev
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-mcx16"
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 2
 
       - name: Unit tests
         run: xvfb-run -a ctest --test-dir build --output-on-failure
