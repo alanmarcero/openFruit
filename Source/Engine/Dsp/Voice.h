@@ -6,6 +6,7 @@
 #include "Sample.h"
 #include "Saturation.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -27,6 +28,7 @@ struct VoiceSettings {
     int chokeGroup = 0;
     int midiNote = -1;
     float accentGain = 1.0f;
+    bool loop = false;
     AutoTuneConfig autoTune {};
 };
 
@@ -51,7 +53,7 @@ public:
     // Applies track Level, Pan, Drive, Tune and Tempo Match stretch to a voice that is already sounding.
     // Level and pan glide over about 5 ms so a moving control does not click.
     void updateLiveSettings(float volume, float pan, float driveAmount, int trackTune,
-                            double timeStretchRatio = 1.0) noexcept;
+                            double timeStretchRatio = 1.0, bool loop = false) noexcept;
 
     [[nodiscard]] bool isPlaying() const noexcept { return isPlaying_; }
     [[nodiscard]] bool hasActiveTail() const noexcept { return tailPos_ < tailLength_; }
@@ -59,6 +61,12 @@ public:
     [[nodiscard]] int midiNote() const noexcept { return midiNote_; }
     [[nodiscard]] int activeMipDecimation() const noexcept { return mipDecimation_; }
     [[nodiscard]] const SampleData* samplePtr() const noexcept { return sample_; }
+    [[nodiscard]] float normalizedPosition() const noexcept {
+        if (!isPlaying_ || sample_ == nullptr || sample_->numFrames() <= 0) {
+            return -1.0f;
+        }
+        return std::clamp(static_cast<float>(readPosition_ / static_cast<double>(sample_->numFrames())), 0.0f, 1.0f);
+    }
 
     // Renders up to numFrames into stereo leftOut/rightOut, adding to existing contents.
     void renderNextBlock(float* leftOut, float* rightOut, int numFrames) noexcept;
@@ -110,6 +118,11 @@ private:
     int midiNote_ = -1;
     int activeMipIndex_ = -1;
     int mipDecimation_ = 1;
+    float seamDeclickL_ = 0.0f;
+    float seamDeclickR_ = 0.0f;
+    float lastRawL_ = 0.0f;
+    float lastRawR_ = 0.0f;
+    bool loop_ = false;
     bool isPlaying_ = false;
 };
 

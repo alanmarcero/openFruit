@@ -78,12 +78,17 @@ void AutoTuner::reset(const SampleData* sample,
     samplesElapsed_ = 0;
     dcLeft_ = 0.0f;
     dcRight_ = 0.0f;
+    seamDeclickL_ = 0.0f;
+    seamDeclickR_ = 0.0f;
+    lastOutL_ = 0.0f;
+    lastOutR_ = 0.0f;
     inputEnv_ = 0.0f;
     envAttack_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.002 * hostSampleRate_));
     envRelease_ = 1.0f - std::exp(-1.0f / static_cast<float>(0.035 * hostSampleRate_));
     dcPrimed_ = false;
     combWritePos_ = 0;
     grainPhase_ = 0.5;
+    grainCorr_ = 1.0f;
 
     if (combDirty_) {
         std::ranges::fill(combLeft_, 0.0f);
@@ -291,6 +296,7 @@ void AutoTuner::respawnGrain(int grainIdx, double periodSrc, double desiredHalfW
         if (nearInternalTransient(timePos_, transientGuard)) {
             grain.readPos = std::clamp(timePos_, minPos, maxPos);
             grain.halfWindow = desiredHalfWindow;
+            grainCorr_ = 0.0f;
             return;
         }
 
@@ -301,18 +307,32 @@ void AutoTuner::respawnGrain(int grainIdx, double periodSrc, double desiredHalfW
         const int64_t refBase = std::clamp<int64_t>(static_cast<int64_t>(std::llround(other.readPos)),
                                                     sampleStart_, std::max(sampleStart_, sampleEnd_ - 1));
         const int searchRadius = std::clamp(static_cast<int>(std::round(0.010 * sampleRate_)), 32, 480);
-        const int corrLen = std::min<int>(
+        const int maxCorrLen = std::min<int>(
             std::clamp(static_cast<int>(std::round(0.008 * sampleRate_)), 64, 384),
             static_cast<int>(std::max<int64_t>(0, sampleEnd_ - sampleStart_)));
-        if (corrLen >= 24 && refBase + corrLen <= totalLen) {
-            const int64_t minCandFloor = static_cast<int64_t>(std::ceil(minPos));
-            const int64_t centerIdx = static_cast<int64_t>(std::llround(idealPos));
-            const int64_t candMin = std::max(minCandFloor, centerIdx - searchRadius);
-            const int64_t candMax = std::min(sampleEnd_ - corrLen, centerIdx + searchRadius);
+        const int corrLen = std::min<int>(maxCorrLen, static_cast<int>(std::max<int64_t>(0, totalLen - refBase)));
+        const int64_t minCandFloor = static_cast<int64_t>(std::ceil(minPos));
+        const int64_t centerIdx = static_cast<int64_t>(std::llround(idealPos));
+        const int64_t candMin = std::max(minCandFloor, centerIdx - searchRadius);
+        const int64_t candMax = std::min(sampleEnd_ - corrLen, centerIdx + searchRadius);
+        if (corrLen >= 24 && candMin <= candMax) {
             int64_t bestIdx = std::clamp(centerIdx, minCandFloor, std::max(minCandFloor, sampleEnd_ - 1));
             double bestScore = -1.0e30;
             constexpr int kCandStride = 8;
             constexpr int kSampleStride = 4;
+
+            double refEnergy = 1.0e-9;
+            for (int k = 0; k < corrLen; k += kSampleStride) {
+                const size_t rIdx = static_cast<size_t>(refBase + k);
+                const float aL = leftCh[rIdx];
+                refEnergy += static_cast<double>(aL * aL);
+                if (isStereo) {
+                    const float aR = rightCh[rIdx];
+                    refEnergy += static_cast<double>(aR * aR);
+                }
+            }
+            const double invRefNorm = 1.0 / std::sqrt(refEnergy);
+
             const auto scoreCandidate = [&](int64_t cand) noexcept {
                 double dot = 0.0;
                 double energy = 1.0e-9;
@@ -330,7 +350,7 @@ void AutoTuner::respawnGrain(int grainIdx, double periodSrc, double desiredHalfW
                         energy += static_cast<double>(bR * bR);
                     }
                 }
-                return dot / std::sqrt(energy);
+                return (dot * invRefNorm) / std::sqrt(energy);
             };
             for (int64_t cand = candMin; cand <= candMax; cand += kCandStride) {
                 const double score = scoreCandidate(cand);
@@ -350,6 +370,7 @@ void AutoTuner::respawnGrain(int grainIdx, double periodSrc, double desiredHalfW
             }
             grain.readPos = std::clamp(static_cast<double>(bestIdx), minPos, maxPos);
             grain.halfWindow = desiredHalfWindow;
+            grainCorr_ = static_cast<float>(std::clamp(bestScore, 0.0, 1.0));
             return;
         }
     }
@@ -371,6 +392,7 @@ void AutoTuner::respawnGrain(int grainIdx, double periodSrc, double desiredHalfW
 
     grain.readPos = std::clamp(snapped, minPos, maxPos);
     grain.halfWindow = desiredHalfWindow;
+    grainCorr_ = 1.0f;
 }
 
 void AutoTuner::processHarmonicFocus(float& sampL, float& sampR, bool stereo,
@@ -514,40 +536,102 @@ int AutoTuner::renderSubBlock(float* outLeft, float* outRight, int count,
     const float combFeedback = 0.25f + 0.37f * focusStrength;
     const bool useHarmonicComb = config_.harmonicFocus && maxWet > 1.0e-4f && effectiveTargetHz > 10.0;
     const bool stereo = sample_->numChannels() > 1;
-    const double phaseStep = (driftMag * rateRatio_) / std::max(4.0, 2.0 * desiredHalfWindow);
+    const bool convergingToUnity = grainsActive_ && driftMag <= 1.0e-4;
+    const double convergeStep = 1.0 / std::max(32.0, 0.012 * hostSampleRate_);
+    const double phaseStep = convergingToUnity
+        ? convergeStep
+        : std::min(0.25, (driftMag * rateRatio_) / std::max(4.0, 2.0 * desiredHalfWindow));
+    const double regionLen = static_cast<double>(std::max<int64_t>(1, sampleEnd_ - sampleStart_));
+    const auto wrapPos = [&](double p) noexcept {
+        double rel = std::fmod(p - static_cast<double>(sampleStart_), regionLen);
+        if (rel < 0.0) {
+            rel += regionLen;
+        }
+        return static_cast<double>(sampleStart_) + rel;
+    };
 
     int rendered = 0;
     for (; rendered < count; ++rendered) {
-        if ((direction_ > 0 && timePos_ >= static_cast<double>(sampleEnd_))
-            || (direction_ < 0 && timePos_ < static_cast<double>(sampleStart_))) {
-            break;
+        bool wrappedSeam = false;
+        if (direction_ > 0 && timePos_ >= static_cast<double>(sampleEnd_)) {
+            if (!config_.looping) {
+                break;
+            }
+            timePos_ = wrapPos(timePos_);
+            wrappedSeam = true;
+        }
+        if (direction_ < 0 && timePos_ < static_cast<double>(sampleStart_)) {
+            if (!config_.looping) {
+                break;
+            }
+            timePos_ = wrapPos(timePos_);
+            wrappedSeam = true;
+        }
+        bool grain0Wrapped = false;
+        bool grain1Wrapped = false;
+        if (config_.looping && grainsActive_) {
+            if (grains_[0].readPos >= static_cast<double>(sampleEnd_) || grains_[0].readPos < static_cast<double>(sampleStart_)) {
+                grains_[0].readPos = wrapPos(grains_[0].readPos);
+                grain0Wrapped = true;
+            }
+            if (grains_[1].readPos >= static_cast<double>(sampleEnd_) || grains_[1].readPos < static_cast<double>(sampleStart_)) {
+                grains_[1].readPos = wrapPos(grains_[1].readPos);
+                grain1Wrapped = true;
+            }
         }
 
         float sampL = 0.0f;
         float sampR = 0.0f;
+        bool activeGrainWrapped = false;
 
         if (!grainsActive_) {
-            sampleSinc(fullLeft, fullRight, fullTotalLen, timePos_, unityCutoff,
-                       sampleStart_, sampleEnd_, fullStartFade, fullEndFade, sampL, sampR);
+            if (config_.looping) {
+                sampleSincEdgeClamped(fullLeft, fullRight, fullTotalLen, timePos_, unityCutoff,
+                                      sampleStart_, sampleEnd_, fullStartFade, fullEndFade, sampL, sampR);
+            }
+            if (!config_.looping) {
+                sampleSinc(fullLeft, fullRight, fullTotalLen, timePos_, unityCutoff,
+                           sampleStart_, sampleEnd_, fullStartFade, fullEndFade, sampL, sampR);
+            }
             grains_[0].readPos = timePos_;
             grains_[1].readPos = timePos_;
         }
 
         if (grainsActive_) {
-            const float w0 = lookupHann(grainPhase_);
-            const float w1 = 1.0f - w0;
+            // Correlation-compensated overlap-add (CC-OLA): coherent tones sum linearly (r=1),
+            // while uncorrelated chords/noise/drums sum equal-power (r=0) to eliminate -3 dB flutter.
+            const float raw0 = lookupHann(grainPhase_);
+            const float raw1 = 1.0f - raw0;
+            const float invNorm = (grainCorr_ >= 0.99f)
+                ? 1.0f
+                : (1.0f / std::sqrt(std::max(1.0e-6f, raw0 * raw0 + raw1 * raw1 + 2.0f * grainCorr_ * raw0 * raw1)));
+            const float w0 = raw0 * invNorm;
+            const float w1 = raw1 * invNorm;
+            activeGrainWrapped = (grain0Wrapped && w0 > 0.05f) || (grain1Wrapped && w1 > 0.05f);
 
             float g0L = 0.0f;
             float g0R = 0.0f;
             float g1L = 0.0f;
             float g1R = 0.0f;
             if (w0 > 1.0e-5f) {
-                sampleSinc(mipLeft, mipRight, mipTotalLen, grains_[0].readPos * invDecim, cutoffScale,
-                           mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, g0L, g0R);
+                if (config_.looping) {
+                    sampleSincEdgeClamped(mipLeft, mipRight, mipTotalLen, grains_[0].readPos * invDecim, cutoffScale,
+                                          mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, g0L, g0R);
+                }
+                if (!config_.looping) {
+                    sampleSinc(mipLeft, mipRight, mipTotalLen, grains_[0].readPos * invDecim, cutoffScale,
+                               mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, g0L, g0R);
+                }
             }
             if (w1 > 1.0e-5f) {
-                sampleSinc(mipLeft, mipRight, mipTotalLen, grains_[1].readPos * invDecim, cutoffScale,
-                           mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, g1L, g1R);
+                if (config_.looping) {
+                    sampleSincEdgeClamped(mipLeft, mipRight, mipTotalLen, grains_[1].readPos * invDecim, cutoffScale,
+                                          mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, g1L, g1R);
+                }
+                if (!config_.looping) {
+                    sampleSinc(mipLeft, mipRight, mipTotalLen, grains_[1].readPos * invDecim, cutoffScale,
+                               mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade, g1L, g1R);
+                }
             }
             sampL = w0 * g0L + w1 * g1L;
             sampR = stereo ? (w0 * g0R + w1 * g1R) : sampL;
@@ -567,16 +651,41 @@ int AutoTuner::renderSubBlock(float* outLeft, float* outRight, int count,
             }
 
             const double prevPhase = grainPhase_;
+            const double nextTimePos = timePos_ + timeStep;
             grainPhase_ += phaseStep;
             grains_[0].readPos += grainStep;
             grains_[1].readPos += grainStep;
 
             if (prevPhase < 0.5 && grainPhase_ >= 0.5) {
-                respawnGrain(1, periodSrc, desiredHalfWindow, signedDir, useWsola);
+                if (convergingToUnity) {
+                    grains_[1].readPos = nextTimePos;
+                    if (std::abs(grains_[0].readPos - nextTimePos) > 4.0) {
+                        grainCorr_ = 0.0f;
+                    }
+                    if (std::abs(grains_[0].readPos - nextTimePos) <= 1.5) {
+                        grainsActive_ = false;
+                        grainCorr_ = 1.0f;
+                    }
+                }
+                if (!convergingToUnity) {
+                    respawnGrain(1, periodSrc, desiredHalfWindow, signedDir, useWsola);
+                }
             }
             if (grainPhase_ >= 1.0) {
                 grainPhase_ -= std::floor(grainPhase_);
-                respawnGrain(0, periodSrc, desiredHalfWindow, signedDir, useWsola);
+                if (convergingToUnity) {
+                    grains_[0].readPos = nextTimePos;
+                    if (std::abs(grains_[1].readPos - nextTimePos) > 4.0) {
+                        grainCorr_ = 0.0f;
+                    }
+                    if (std::abs(grains_[1].readPos - nextTimePos) <= 1.5) {
+                        grainsActive_ = false;
+                        grainCorr_ = 1.0f;
+                    }
+                }
+                if (!convergingToUnity) {
+                    respawnGrain(0, periodSrc, desiredHalfWindow, signedDir, useWsola);
+                }
             }
         }
 
@@ -595,8 +704,22 @@ int AutoTuner::renderSubBlock(float* outLeft, float* outRight, int count,
             processHarmonicFocus(sampL, sampR, stereo, combDelay_, wet, combFeedback);
         }
 
+        // Leaky discontinuity cancellation removes clicks at non-zero loop seams with zero beat drift.
+        if ((wrappedSeam || activeGrainWrapped) && samplesElapsed_ > 0) {
+            seamDeclickL_ = lastOutL_ - sampL;
+            seamDeclickR_ = lastOutR_ - sampR;
+        }
+        if (std::abs(seamDeclickL_) > 1.0e-6f || std::abs(seamDeclickR_) > 1.0e-6f) {
+            sampL += seamDeclickL_;
+            sampR += seamDeclickR_;
+            seamDeclickL_ *= 0.90f;
+            seamDeclickR_ *= 0.90f;
+        }
+        lastOutL_ = sampL;
+        lastOutR_ = stereo ? sampR : sampL;
+
         outLeft[rendered] = sampL;
-        outRight[rendered] = stereo ? sampR : sampL;
+        outRight[rendered] = lastOutR_;
 
         timePos_ += timeStep;
         ++samplesElapsed_;

@@ -35,6 +35,8 @@ struct PitchContour {
     float harmonicity = 0.0f;         // 0..1 fraction of body power aligned with k * baseFrequencyHz
     float pitchDriftCents = 0.0f;     // RMS pitch drift (cents) across voiced body frames
     bool isPolyphonic = false;        // True for chords or multi-note melodic loops (Auto uses Transpose)
+    int filenameKeyPitchClass = -1;   // 0..11 parsed from explicit loop filename key tags (-1 if none)
+    int melodicStartPitchClass = -1;  // 0..11 first sustained note of a multi-note melody loop (-1 if none)
     std::vector<float> frameHz;
     std::vector<float> frameClarity;
     std::vector<int64_t> transientFrames; // Sorted onset positions for transient-locked loop stretching
@@ -63,6 +65,27 @@ struct SampleData {
 };
 
 using SamplePtr = std::shared_ptr<const SampleData>;
+
+// Resolves the natural unaltered pitch class (0..11, C..B) for a sample and optional manual root.
+// Explicit manual root wins; otherwise a clear tone uses its detected pitch class, with filename
+// key tags and beat-1 sustained tonic taking priority on polyphonic/melodic loops; atonal -> C (0).
+[[nodiscard]] inline int naturalAnchorPitchClass(const SampleData* sample, int manualRootNote) noexcept {
+    if (manualRootNote >= 0) {
+        return ((manualRootNote % 12) + 12) % 12;
+    }
+    if (sample == nullptr || !sample->isLoaded || !sample->tone.hasClearTone) {
+        return 0;
+    }
+    if (sample->pitchContour.isPolyphonic) {
+        if (sample->pitchContour.filenameKeyPitchClass >= 0) {
+            return sample->pitchContour.filenameKeyPitchClass % 12;
+        }
+        if (sample->pitchContour.melodicStartPitchClass >= 0) {
+            return sample->pitchContour.melodicStartPitchClass % 12;
+        }
+    }
+    return ((sample->tone.midiNote % 12) + 12) % 12;
+}
 
 // Builds decimation-2/4/8 levels (stops when a level would be shorter than 8 frames,
 // needs at least 16 frames). Implemented in Resampler.cpp.

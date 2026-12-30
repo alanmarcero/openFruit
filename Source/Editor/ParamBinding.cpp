@@ -407,6 +407,13 @@ void WaveformView::setOverlayBadge(const juce::String& badge) {
     repaint();
 }
 
+void WaveformView::setLiveBadge(const juce::String& badge) {
+    if (liveBadge_ == badge)
+        return;
+    liveBadge_ = badge;
+    repaint();
+}
+
 void WaveformView::setTrimEditable(bool editable) {
     if (trimEditable_ == editable)
         return;
@@ -423,6 +430,14 @@ void WaveformView::setTrimRegion(float start, float end, bool reversed) {
     trimStart_ = clampedStart;
     trimEnd_ = clampedEnd;
     reversed_ = reversed;
+    repaint();
+}
+
+void WaveformView::setPlayhead(float normalizedPos) {
+    const float next = (normalizedPos >= 0.0f && normalizedPos <= 1.0f) ? normalizedPos : -1.0f;
+    if (std::abs(next - playhead_) < 0.002f)
+        return;
+    playhead_ = next;
     repaint();
 }
 
@@ -544,6 +559,30 @@ void WaveformView::paint(juce::Graphics& g) {
                          juce::Justification::centred, 2);
     }
 
+    if (playhead_ >= 0.0f && !isMissing_) {
+        const float px = inner.getX() + playhead_ * inner.getWidth();
+        g.setColour(palette_.accentSecondary.withAlpha(0.28f));
+        g.fillRect(px - 2.0f, inner.getY(), 5.0f, inner.getHeight());
+        g.setColour(palette_.accentSecondary);
+        g.fillRect(px - 0.75f, inner.getY(), 1.5f, inner.getHeight());
+    }
+
+    if (liveBadge_.isNotEmpty() && !isMissing_) {
+        const auto font = fonts_->mono(10.0f);
+        const int textW = juce::jmin(juce::roundToInt(inner.getWidth()) - 8,
+                                     juce::roundToInt(juce::TextLayout::getStringWidth(font, liveBadge_)) + 12);
+        const auto pill = juce::Rectangle<float>(inner.getX() + 4.0f,
+                                                 inner.getY() + 4.0f,
+                                                 static_cast<float>(textW), 16.0f);
+        g.setColour(palette_.background.withAlpha(0.90f));
+        g.fillRoundedRectangle(pill, 4.0f);
+        g.setColour(palette_.accentPrimary.withAlpha(0.70f));
+        g.drawRoundedRectangle(pill, 4.0f, 1.0f);
+        g.setColour(palette_.accentPrimary);
+        g.setFont(font);
+        g.drawText(liveBadge_, pill.toNearestInt(), juce::Justification::centred, true);
+    }
+
     if (overlayBadge_.isNotEmpty()) {
         const auto font = fonts_->mono(10.5f);
         const int textW = juce::jmin(juce::roundToInt(inner.getWidth()) - 8,
@@ -567,8 +606,13 @@ void WaveformView::paint(juce::Graphics& g) {
 }
 
 void WaveformView::mouseDown(const juce::MouseEvent& event) {
-    if (!trimEditable_ || event.mods.isPopupMenu() || event.mods.isAltDown())
+    if (event.mods.isPopupMenu() || event.mods.isAltDown())
         return;
+    if (!trimEditable_) {
+        if (onClick)
+            onClick();
+        return;
+    }
     const auto inner = getLocalBounds().toFloat().reduced(3.0f);
     const float sx = inner.getX() + trimStart_ * inner.getWidth();
     const float ex = inner.getX() + trimEnd_ * inner.getWidth();

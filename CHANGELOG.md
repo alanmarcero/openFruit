@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.4.1
+
+- Added per-track `Loop` mode (`Loop` toggle in the Track inspector, `track_loop_<n>` parameters) for seamless continuous repeat of loops while MIDI notes are held, with edge-clamped sinc boundary handling, zero-drift leaky discontinuity cancellation at non-zero loop seams, and clickless release on note-off or DAW stop.
+- Added per-track Tempo Match speed multiplier (`1/2x` / `1x` / `2x` cycle button beside `Loop`, `track_tempo_mult_<n>` parameters) for instant live half-time and double-time loop stretching without changing pitch.
+- Added automatic tonic detection for polyphonic/melodic loops when `ROOT` is set to `Auto`, parsing explicit filename key tags (`Gm`, `G_scale`, `G_chords`, `F#min`, `Bb`, `Key_C`, `D3`, etc.) and falling back to the loop's beat-1 sustained pitch class for untagged melodic riffs.
+- Upgraded `AutoTuner` WSOLA with correlation-compensated overlap-add (CC-OLA) constant-power window normalization to eliminate -3 dB grain tremolo on chords, melodic loops, snares, and drum breaks, plus smooth unity convergence on pitch-bend release, live time-preserving Track `PITCH` engagement on unaltered playing loops, WAV `acid` one-shot flag filtering, and embedded loop BPM persistence across FLAC session save/restore.
+- Added a live sample playhead indicator on both the Track and Step inspector waveforms, click-to-audition on the Track waveform, an active MIDI key/action readout (`Unaltered` / `Lock` / `Shift` / `Sync`), `Nat <key>` natural-key badges in both `Octaves` and `Channels` MIDI modes, estimated BPM labels for loop-length files in the sample browser, and `Esc` cancellation for active `MIDI Learn`.
+
 ## v2.4.0
 
 - Rebuilt pitch and MIDI tuning with per-track `TUNE` modes (`Auto`, `Lock`, `Shift`, `track_tune_mode_<n>` parameters):

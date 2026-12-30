@@ -4,6 +4,7 @@
 #include "FruitLookAndFeel.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace openfruit::editor {
@@ -344,6 +345,9 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
     const bool muted = midiCc.valueFor(params::trackId(params::TrackParam::Mute, trackIdx_)) > 0.5f;
     const bool soloed = midiCc.valueFor(params::trackId(params::TrackParam::Solo, trackIdx_)) > 0.5f;
     const bool tempoMatched = midiCc.valueFor(params::trackId(params::TrackParam::TempoMatch, trackIdx_)) > 0.5f;
+    const bool looped = midiCc.valueFor(params::trackId(params::TrackParam::Loop, trackIdx_)) > 0.5f;
+    const int tempoMultVal = juce::jlimit(
+        0, 2, juce::roundToInt(midiCc.valueFor(params::trackId(params::TrackParam::TempoMult, trackIdx_))));
     muteBtn_.setToggleState(muted, juce::dontSendNotification);
     soloBtn_.setToggleState(soloed, juce::dontSendNotification);
     tempoBtn_.setToggleState(tempoMatched, juce::dontSendNotification);
@@ -353,10 +357,20 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
     if (activeSample == nullptr)
         activeSample = engine.sample(trackIdx_);
     sampleBtn_.setSample(activeSample, "Track " + juce::String(trackIdx_ + 1));
+
+    static constexpr std::array<const char*, 3> kMultLabels { "1/2x", "1x", "2x" };
+    juce::String tempoTip = "Tempo match loop to DAW BPM for track " + juce::String(trackIdx_ + 1);
     if (activeSample != nullptr && activeSample->isLoaded && activeSample->detectedBpm > 10.0) {
-        tempoBtn_.setTooltip("Tempo match loop to DAW BPM for track " + juce::String(trackIdx_ + 1)
-                             + " (detected " + juce::String(activeSample->detectedBpm, 1) + " BPM)");
+        tempoTip += " (detected " + juce::String(activeSample->detectedBpm, 1) + " BPM";
+        if (tempoMultVal != 1) {
+            tempoTip += ", " + juce::String(kMultLabels[static_cast<size_t>(tempoMultVal)]) + " speed";
+        }
+        tempoTip += ")";
     }
+    if (looped) {
+        tempoTip += " [Loop on]";
+    }
+    tempoBtn_.setTooltip(tempoTip);
 
     juce::String silenceNote;
     if (anySolo && !soloed)
@@ -381,13 +395,7 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
         if (assignedOctave != engine::kNoMidiOctave) {
             const int manualRootVal = juce::roundToInt(
                 midiCc.valueFor(params::trackId(params::TrackParam::RootNote, trackIdx_)));
-            int naturalPc = 0;
-            if (manualRootVal >= 0) {
-                naturalPc = ((manualRootVal % 12) + 12) % 12;
-            }
-            if (manualRootVal < 0 && activeSample != nullptr && activeSample->isLoaded && activeSample->tone.hasClearTone) {
-                naturalPc = ((activeSample->tone.midiNote % 12) + 12) % 12;
-            }
+            const int naturalPc = engine::naturalAnchorPitchClass(activeSample.get(), manualRootVal);
             const juce::String naturalKey = juce::String(engine::midiNoteName(naturalPc + 12)).dropLastCharacters(1)
                 + juce::String(assignedOctave);
             const juce::String topNote = assignedOctave == 8 ? "G8" : ("B" + juce::String(assignedOctave));
@@ -411,12 +419,18 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
         }
     }
     if (isMidiInput && isChannels) {
+        const int manualRootVal = juce::roundToInt(
+            midiCc.valueFor(params::trackId(params::TrackParam::RootNote, trackIdx_)));
+        const int naturalPc = engine::naturalAnchorPitchClass(activeSample.get(), manualRootVal);
+        const int naturalOct = (manualRootVal >= 0) ? ((manualRootVal / 12) - 2) : 3;
+        const juce::String naturalKey = juce::String(engine::midiNoteName(naturalPc + 12)).dropLastCharacters(1)
+            + juce::String(naturalOct);
         nextBadge = "Ch " + juce::String(channel);
         nextBadgeActive = true;
         padNote = "\nMIDI Input (Channels): MIDI notes on channel " + juce::String(channel)
-            + " play this track. The steps are ignored." + silenceNote;
+            + " play this track (natural key " + naturalKey + " plays unaltered). The steps are ignored." + silenceNote;
         rowTip = "Track " + juce::String(trackIdx_ + 1) + " listens to MIDI channel " + juce::String(channel)
-            + ". Right-click the track number for row menu.";
+            + " (natural key " + naturalKey + "). Right-click the track number for row menu.";
     }
 
     if (nextBadge != midiBadgeText_ || nextBadgeActive != midiBadgeActive_) {

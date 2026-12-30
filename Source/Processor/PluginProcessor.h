@@ -170,6 +170,8 @@ private:
         RawParameter mode = nullptr;
         RawParameter tempoMatch = nullptr;
         RawParameter tuneMode = nullptr;
+        RawParameter loop = nullptr;
+        RawParameter tempoMult = nullptr;
     };
     struct SectionParameters {
         RawParameter page = nullptr;

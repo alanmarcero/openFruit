@@ -760,3 +760,215 @@ TEST_CASE("Voice WSOLA preserves stereo right-only channels, reverse playback, a
         CHECK(flamWindowPeak < 0.25f);
     }
 }
+
+TEST_CASE("Voice Loop mode wraps seamlessly with clickless seam de-click and stops on note-off", "[Voice][loop]") {
+    constexpr double sr = 48000.0;
+    constexpr int frames = 4096;
+
+    // Deliberately discontinuous sawtooth ramp from -0.8 to +0.8 (1.6 jump at seam!).
+    auto ramp = std::make_shared<SampleData>();
+    ramp->sampleRate = sr;
+    ramp->channels = { std::vector<float>(frames, 0.0f) };
+    for (int i = 0; i < frames; ++i) {
+        ramp->channels[0][static_cast<size_t>(i)] = -0.8f + 1.6f * static_cast<float>(i) / static_cast<float>(frames - 1);
+    }
+    buildMipPyramid(*ramp);
+    ramp->isLoaded = true;
+
+    VoiceSettings settings;
+    settings.loop = true;
+    settings.releaseSeconds = 0.0f;
+
+    Voice voice;
+    voice.start(ramp.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+    std::vector<float> left(frames * 3, 0.0f);
+    std::vector<float> right(frames * 3, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), frames * 3);
+
+    CHECK(voice.isPlaying());
+    // Max sample-to-sample jump across the loop wrap boundary must be heavily smoothed (< 0.25 vs raw 1.6).
+    float maxSeamJump = 0.0f;
+    for (int i = frames - 4; i <= frames + 4; ++i) {
+        maxSeamJump = std::max(maxSeamJump, std::abs(left[static_cast<size_t>(i)] - left[static_cast<size_t>(i - 1)]));
+    }
+    CHECK(maxSeamJump < 0.25f);
+
+    // Note-off cleanly releases and stops the looping voice.
+    voice.noteOff();
+    CHECK_FALSE(voice.isPlaying());
+    std::vector<float> tailL(512, 0.0f);
+    std::vector<float> tailR(512, 0.0f);
+    voice.renderNextBlock(tailL.data(), tailR.data(), 512);
+    CHECK_THAT(tailL.back(), Catch::Matchers::WithinAbs(0.0f, 1.0e-5f));
+}
+
+TEST_CASE("AutoTuner CC-OLA maintains constant RMS on stretched uncorrelated noise without -3 dB grain flutter", "[Voice][autotune][ccola]") {
+    constexpr double sr = 48000.0;
+    constexpr int frames = 48000;
+    auto noise = std::make_shared<SampleData>();
+    noise->sampleRate = sr;
+    noise->channels = { std::vector<float>(frames, 0.0f) };
+    uint32_t rng = 0x2468ACE1u;
+    double srcSq = 0.0;
+    for (float& s : noise->channels[0]) {
+        rng = rng * 1664525u + 1013904223u;
+        s = static_cast<float>(static_cast<int32_t>(rng >> 16) - 32768) / 65536.0f;
+        srcSq += static_cast<double>(s * s);
+    }
+    const double srcRms = std::sqrt(srcSq / static_cast<double>(frames));
+    buildMipPyramid(*noise);
+    noise->isLoaded = true;
+
+    VoiceSettings settings;
+    settings.autoTune.enabled = true;
+    settings.autoTune.hasClearTone = false;
+    settings.autoTune.transientLock = true;
+    settings.autoTune.manualRatio = 1.0;
+    settings.autoTune.timeStretchRatio = 1.3;
+
+    Voice voice;
+    voice.start(noise.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+    std::vector<float> left(24000, 0.0f);
+    std::vector<float> right(24000, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), 24000);
+
+    double outSq = 0.0;
+    for (int i = 2000; i < 22000; ++i) {
+        outSq += static_cast<double>(left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)]);
+    }
+    const double outRms = std::sqrt(outSq / 20000.0);
+    // Equal-power CC-OLA keeps overall stretched noise energy closely matched to source RMS (within ~12%).
+    CHECK(outRms > srcRms * 0.88);
+    CHECK(outRms < srcRms * 1.12);
+
+    // Returning pitch bend to 0 st after bending +3 st converges smoothly back to clean unity tone.
+    const auto pureSine = makeSineSample(sr, frames, 220.0, 0.6f);
+    VoiceSettings bendSettings;
+    bendSettings.autoTune.enabled = true;
+    bendSettings.autoTune.hasClearTone = true;
+    bendSettings.autoTune.baseSourceHz = 220.0;
+    bendSettings.autoTune.targetHz = 220.0;
+    bendSettings.autoTune.harmonicFocus = false;
+
+    Voice bendVoice;
+    bendVoice.start(pureSine.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, bendSettings);
+    bendVoice.setPitchBendMultiplier(std::pow(2.0, 3.0 / 12.0));
+    std::vector<float> bL(8192, 0.0f);
+    std::vector<float> bR(8192, 0.0f);
+    bendVoice.renderNextBlock(bL.data(), bR.data(), 8192);
+
+    bendVoice.setPitchBendMultiplier(1.0);
+    std::vector<float> retL(16384, 0.0f);
+    std::vector<float> retR(16384, 0.0f);
+    bendVoice.renderNextBlock(retL.data(), retR.data(), 16384);
+    CHECK(measureSineBinMagnitude(retL.data(), 4096, 4096, 220.0, sr) > 0.55);
+
+    // 2x Tempo Match + pitch bend release converges cleanly back to unity even when timeStep = 2.0.
+    VoiceSettings fastSettings;
+    fastSettings.autoTune.enabled = true;
+    fastSettings.autoTune.hasClearTone = false;
+    fastSettings.autoTune.transientLock = true;
+    fastSettings.autoTune.manualRatio = 2.0; // matches 2x timeStretchRatio -> unity drift when bend == 1.0
+    fastSettings.autoTune.timeStretchRatio = 2.0;
+    Voice fastVoice;
+    fastVoice.start(pureSine.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, fastSettings);
+    fastVoice.setPitchBendMultiplier(1.15);
+    std::vector<float> fL(4096, 0.0f);
+    std::vector<float> fR(4096, 0.0f);
+    fastVoice.renderNextBlock(fL.data(), fR.data(), 4096);
+    fastVoice.setPitchBendMultiplier(1.0);
+    std::vector<float> fRetL(8192, 0.0f);
+    std::vector<float> fRetR(8192, 0.0f);
+    fastVoice.renderNextBlock(fRetL.data(), fRetR.data(), 8192);
+    CHECK(measureSineBinMagnitude(fRetL.data(), 2048, 4096, 440.0, sr) > 0.55);
+}
+
+TEST_CASE("Voice live Pitch preserves duration on unaltered playback and stretched Loop wraps clicklessly", "[Voice][live][loop]") {
+    constexpr double sr = 48000.0;
+    constexpr int frames = 48000;
+
+    // 1. Turning Track PITCH up +7 st live on an unaltered 1.0 s tone keeps duration ~1.0 s and pitch at +7 st.
+    {
+        const auto tone = makeSineSample(sr, frames, 220.0, 0.6f);
+        Voice voice;
+        voice.start(tone.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f);
+        std::vector<float> p1L(4096, 0.0f);
+        std::vector<float> p1R(4096, 0.0f);
+        voice.renderNextBlock(p1L.data(), p1R.data(), 4096);
+
+        voice.updateLiveSettings(1.0f, -1.0f, 0.0f, 7, 1.0, false);
+        std::vector<float> p2L(40000, 0.0f);
+        std::vector<float> p2R(40000, 0.0f);
+        voice.renderNextBlock(p2L.data(), p2R.data(), 40000);
+        // After 44096 frames total (< 48000), a time-preserving +7 st voice is still playing!
+        // (Raw speed-up would have finished at ~33000 frames.)
+        CHECK(voice.isPlaying());
+        CHECK(std::abs(p2L[0] - p1L.back()) < 0.08f);
+        CHECK(measureSineBinMagnitude(p2L.data(), 4096, 4096, 220.0 * std::pow(2.0, 7.0 / 12.0), sr) > 0.35);
+    }
+
+    // 2. Stretched + transposed discontinuous ramp in Loop mode wraps without a loud grain seam spike.
+    {
+        constexpr int loopFrames = 4096;
+        auto ramp = std::make_shared<SampleData>();
+        ramp->sampleRate = sr;
+        ramp->channels = { std::vector<float>(loopFrames, 0.0f) };
+        for (int i = 0; i < loopFrames; ++i) {
+            ramp->channels[0][static_cast<size_t>(i)] =
+                -0.8f + 1.6f * static_cast<float>(i) / static_cast<float>(loopFrames - 1);
+        }
+        buildMipPyramid(*ramp);
+        ramp->isLoaded = true;
+
+        VoiceSettings settings;
+        settings.loop = true;
+        settings.autoTune.enabled = true;
+        settings.autoTune.hasClearTone = false;
+        settings.autoTune.transientLock = true;
+        settings.autoTune.manualRatio = std::pow(2.0, 5.0 / 12.0);
+        settings.autoTune.timeStretchRatio = 1.25;
+
+        Voice voice;
+        voice.start(ramp.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+        std::vector<float> outL(loopFrames * 3, 0.0f);
+        std::vector<float> outR(loopFrames * 3, 0.0f);
+        voice.renderNextBlock(outL.data(), outR.data(), loopFrames * 3);
+
+        CHECK(voice.isPlaying());
+        float maxDelta = 0.0f;
+        for (size_t i = 1; i < outL.size(); ++i) {
+            maxDelta = std::max(maxDelta, std::abs(outL[i] - outL[i - 1]));
+        }
+        CHECK(maxDelta < 0.35f);
+    }
+
+    // 3. Raw non-AutoTuner 44.1 kHz loop played at 48 kHz host wraps cleanly without Gibbs ringing.
+    {
+        constexpr int loopFrames = 4096;
+        auto ramp = std::make_shared<SampleData>();
+        ramp->sampleRate = 44100.0;
+        ramp->channels = { std::vector<float>(loopFrames, 0.0f) };
+        for (int i = 0; i < loopFrames; ++i) {
+            ramp->channels[0][static_cast<size_t>(i)] =
+                -0.8f + 1.6f * static_cast<float>(i) / static_cast<float>(loopFrames - 1);
+        }
+        buildMipPyramid(*ramp);
+        ramp->isLoaded = true;
+
+        VoiceSettings settings;
+        settings.loop = true;
+
+        Voice voice;
+        voice.start(ramp.get(), 1.0f, 0, 0, 48000.0, 1.0f, -1.0f, settings);
+        std::vector<float> outL(loopFrames * 3, 0.0f);
+        std::vector<float> outR(loopFrames * 3, 0.0f);
+        voice.renderNextBlock(outL.data(), outR.data(), loopFrames * 3);
+
+        CHECK(voice.isPlaying());
+        float maxDelta = 0.0f;
+        for (size_t i = 1; i < outL.size(); ++i) {
+            maxDelta = std::max(maxDelta, std::abs(outL[i] - outL[i - 1]));
+        }
+        CHECK(maxDelta < 0.25f);
+    }
+}

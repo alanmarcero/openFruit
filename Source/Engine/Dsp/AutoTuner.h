@@ -14,6 +14,7 @@ struct AutoTuneConfig {
     bool useContour = false;
     bool harmonicFocus = false;          // Focus off-key spectral energy onto targetHz harmonics
     bool transientLock = false;          // Use WSOLA + internal onset transient locking for loops/chords
+    bool looping = false;                // Wrap seamlessly across [sampleStart, sampleEnd) with clickless de-click
     float harmonicFocusStrength = 0.0f;  // 0..1 adaptive wet ceiling scaled by measured off-harmonic energy
     double targetHz = 0.0;               // Base target frequency before live track tune and pitch bend
     double baseSourceHz = 0.0;           // Natural fundamental of sample (0 when atonal/polyphonic)
@@ -42,6 +43,7 @@ public:
                double startPosOverride = -1.0) noexcept;
 
     [[nodiscard]] bool isActive() const noexcept { return config_.enabled; }
+    void setLooping(bool looping) noexcept { config_.looping = looping; }
     [[nodiscard]] double timePosition() const noexcept { return timePos_; }
     [[nodiscard]] int activeMipDecimation() const noexcept { return mipDecimation_; }
 
@@ -85,6 +87,7 @@ private:
 
     double timePos_ = 0.0;
     double grainPhase_ = 0.5; // Grain 0 phase; Grain 1 is strictly (grainPhase_ + 0.5) mod 1.
+    float grainCorr_ = 1.0f;  // Measured Pearson correlation [0..1] for CC-OLA constant-power blend
     std::array<Grain, 2> grains_ {};
     bool grainsActive_ = false;
     int activeMipIndex_ = -1;
@@ -102,6 +105,10 @@ private:
     double delaySmooth_ = 0.05;
     float dcLeft_ = 0.0f;
     float dcRight_ = 0.0f;
+    float seamDeclickL_ = 0.0f;
+    float seamDeclickR_ = 0.0f;
+    float lastOutL_ = 0.0f;
+    float lastOutR_ = 0.0f;
     float inputEnv_ = 0.0f;
     float envAttack_ = 0.08f;
     float envRelease_ = 0.002f;

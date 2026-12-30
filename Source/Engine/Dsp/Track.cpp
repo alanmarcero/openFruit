@@ -1,6 +1,7 @@
 #include "Track.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace openfruit::engine::dsp {
 
@@ -63,10 +64,12 @@ void Track::render(float* leftOut, float* rightOut, int numFrames, const TrackSe
         if (settings.tempoMatch && sample != nullptr
             && std::isfinite(sample->detectedBpm) && sample->detectedBpm > 10.0
             && std::isfinite(hostBpm) && hostBpm > 10.0) {
-            timeStretch = std::clamp(hostBpm / sample->detectedBpm, 0.25, 4.0);
+            const double mult = kTempoMultipliers[static_cast<size_t>(std::clamp(settings.tempoMult, 0, 2))];
+            timeStretch = std::clamp((hostBpm / sample->detectedBpm) * mult, 0.25, 4.0);
         }
         voice.updateFilterSettings(settings.lowPassHz, settings.highPassHz);
-        voice.updateLiveSettings(settings.volume, settings.pan, settings.drive, settings.tune, timeStretch);
+        voice.updateLiveSettings(settings.volume, settings.pan, settings.drive, settings.tune,
+                                 timeStretch, settings.loop);
         voice.renderNextBlock(leftOut, rightOut, numFrames);
     }
 }
@@ -114,6 +117,18 @@ bool Track::hasActiveVoices() const noexcept {
     return std::ranges::any_of(voices_, [](const Voice& voice) {
         return voice.isPlaying() || voice.hasActiveTail();
     });
+}
+
+float Track::activePlayhead() const noexcept {
+    // Prefer the most recently triggered voice so stacked hits track the fresh playhead.
+    for (int offset = 1; offset <= kVoicesPerTrack; ++offset) {
+        const int idx = (nextVoiceIndex_ - offset + kVoicesPerTrack) % kVoicesPerTrack;
+        const float pos = voices_[static_cast<size_t>(idx)].normalizedPosition();
+        if (pos >= 0.0f) {
+            return pos;
+        }
+    }
+    return -1.0f;
 }
 
 } // namespace openfruit::engine::dsp

@@ -30,6 +30,10 @@ struct NoteEstimate {
                                      double sampleRate,
                                      double embeddedBpm = 0.0);
 
+// Parses an explicit musical key pitch class (0=C..11=B, or -1 if absent) from loop filenames
+// such as "Synth_Gm_128bpm.wav", "G_scale_loop.wav", "Pad_F#min.wav", or "Key_C_arp.wav".
+[[nodiscard]] int estimateKeyFromFilename(const std::string& nameOrPath);
+
 [[nodiscard]] NoteEstimate frequencyToNote(double frequencyHz);
 [[nodiscard]] std::string midiNoteName(int midiNote); // 60 -> "C4", 61 -> "C#4"
 

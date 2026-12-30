@@ -525,5 +525,46 @@ void sampleSincBatch(const float* leftBuf,
     }
 }
 
+void sampleSincEdgeClamped(const float* leftBuf,
+                           const float* rightBuf,
+                           int64_t length,
+                           double pos,
+                           double cutoffScale,
+                           int64_t regionStart,
+                           int64_t regionEnd,
+                           int startFadeLen,
+                           int endFadeLen,
+                           float& outLeft,
+                           float& outRight) noexcept {
+    const int64_t validStart = std::max<int64_t>(0, regionStart);
+    const int64_t validEnd = std::min<int64_t>(length, regionEnd);
+    if (startFadeLen == 0 && endFadeLen == 0 && validEnd > validStart
+        && (pos < static_cast<double>(validStart) + 18.0 || pos > static_cast<double>(validEnd) - 18.0)) {
+        constexpr int kEdgeBuf = 48;
+        constexpr int kCenter = 24;
+        std::array<float, kEdgeBuf> edgeL {};
+        std::array<float, kEdgeBuf> edgeR {};
+        const int64_t base = static_cast<int64_t>(std::floor(pos));
+        const double frac = pos - static_cast<double>(base);
+        const bool stereo = (rightBuf != nullptr && rightBuf != leftBuf);
+        for (int k = 0; k < kEdgeBuf; ++k) {
+            const int64_t idx = std::clamp<int64_t>(base + (k - kCenter), validStart, validEnd - 1);
+            edgeL[static_cast<size_t>(k)] = leftBuf[idx];
+            if (stereo) {
+                edgeR[static_cast<size_t>(k)] = rightBuf[idx];
+            }
+        }
+        const float* edgeRightPtr = edgeL.data();
+        if (stereo) {
+            edgeRightPtr = edgeR.data();
+        }
+        sampleSinc(edgeL.data(), edgeRightPtr, kEdgeBuf,
+                   static_cast<double>(kCenter) + frac, cutoffScale, 0, kEdgeBuf, 0, 0, outLeft, outRight);
+        return;
+    }
+    sampleSinc(leftBuf, rightBuf, length, pos, cutoffScale,
+               regionStart, regionEnd, startFadeLen, endFadeLen, outLeft, outRight);
+}
+
 } // namespace dsp
 } // namespace openfruit::engine

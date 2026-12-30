@@ -39,7 +39,9 @@ enum class TrackParam {
     RootNote,    // track_root_<i>         Int -1 (Auto)..127
     Mode,        // track_mode_<i>         Choice Auto/Sequence, MIDI Input
     TempoMatch,  // track_tempo_match_<i>  Bool Off/On (time-stretch loop to DAW BPM)
-    TuneMode     // track_tune_mode_<i>    Choice Auto, Pitch Lock, Transpose
+    TuneMode,    // track_tune_mode_<i>    Choice Auto, Pitch Lock, Transpose
+    Loop,        // track_loop_<i>         Bool Off/On (repeat sample seamlessly while held)
+    TempoMult    // track_tempo_mult_<i>   Choice 1/2x, 1x, 2x (Tempo Match speed multiplier)
 };
 
 enum class SectionParam {

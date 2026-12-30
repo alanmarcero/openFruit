@@ -38,6 +38,8 @@ struct AtomicTrackSettings {
     std::atomic<int> mode { static_cast<int>(TrackMode::MidiInput) };
     std::atomic<bool> tempoMatch { false };
     std::atomic<int> tuneMode { static_cast<int>(TuneMode::Auto) };
+    std::atomic<bool> loop { false };
+    std::atomic<int> tempoMult { 1 };
 
     TrackSettings load() const noexcept {
         TrackSettings out;
@@ -62,6 +64,8 @@ struct AtomicTrackSettings {
         out.mode = static_cast<TrackMode>(mode.load(std::memory_order_relaxed));
         out.tempoMatch = tempoMatch.load(std::memory_order_relaxed);
         out.tuneMode = static_cast<TuneMode>(tuneMode.load(std::memory_order_relaxed));
+        out.loop = loop.load(std::memory_order_relaxed);
+        out.tempoMult = tempoMult.load(std::memory_order_relaxed);
         return out;
     }
 };
@@ -80,7 +84,8 @@ dsp::AutoTuneConfig resolveAutoTune(const SampleData& sample,
     dsp::AutoTuneConfig out {};
     if (cfg.tempoMatch && std::isfinite(sample.detectedBpm) && sample.detectedBpm > 10.0
         && std::isfinite(hostBpm) && hostBpm > 10.0) {
-        out.timeStretchRatio = std::clamp(hostBpm / sample.detectedBpm, 0.25, 4.0);
+        const double mult = kTempoMultipliers[static_cast<size_t>(std::clamp(cfg.tempoMult, 0, 2))];
+        out.timeStretchRatio = std::clamp((hostBpm / sample.detectedBpm) * mult, 0.25, 4.0);
     }
     const bool tempoStretching = std::abs(out.timeStretchRatio - 1.0) > 1.0e-4;
     const bool livePitchActive = pitchModified || (cfg.tune != 0);
@@ -91,12 +96,11 @@ dsp::AutoTuneConfig resolveAutoTune(const SampleData& sample,
 
     double srcHz = 0.0;
     double srcExactMidi = static_cast<double>(kMidiC3);
-    int anchorPc = 0; // Default natural anchor for atonal/percussive samples is C.
+    const int anchorPc = naturalAnchorPitchClass(&sample, cfg.rootNote);
     if (manualRoot) {
         const int clampedRoot = std::clamp(cfg.rootNote, 0, 127);
         srcExactMidi = static_cast<double>(clampedRoot);
         srcHz = 440.0 * std::pow(2.0, (srcExactMidi - 69.0) / 12.0);
-        anchorPc = ((clampedRoot % 12) + 12) % 12;
     }
     if (detectedClear) {
         const int clampedMidi = std::clamp(sample.tone.midiNote, 0, 127);
@@ -105,7 +109,6 @@ dsp::AutoTuneConfig resolveAutoTune(const SampleData& sample,
             : 0.0;
         srcExactMidi = static_cast<double>(clampedMidi) + detuneSt;
         srcHz = 440.0 * std::pow(2.0, (srcExactMidi - 69.0) / 12.0);
-        anchorPc = ((clampedMidi % 12) + 12) % 12;
     }
 
     // Auto picks monophonic Pitch Lock for single-note tonal samples and polyphonic Transpose for
@@ -327,6 +330,8 @@ struct Engine::Impl {
     std::atomic<uint32_t> playingSongPos { 0 };
     std::array<std::atomic<int>, kMaxTracks> currentSteps {};
     std::array<std::atomic<float>, kMaxTracks> trackLevels {};
+    std::array<std::atomic<float>, kMaxTracks> trackPlayheads {};
+    std::array<std::atomic<uint32_t>, kMaxTracks> trackLiveStatuses {};
 
     std::array<bool, 16> sustainDown {};
     std::array<std::array<bool, 128>, 16> sustainHeldNotes {};
@@ -363,6 +368,7 @@ struct Engine::Impl {
     Impl() {
         for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
             trackSettings[static_cast<size_t>(trackIdx)].midiChannel.store(trackIdx + 1, std::memory_order_relaxed);
+            trackPlayheads[static_cast<size_t>(trackIdx)].store(-1.0f, std::memory_order_relaxed);
         }
         for (int secIdx = 0; secIdx < kNumSections; ++secIdx) {
             const uint32_t packed = static_cast<uint32_t>(secIdx) | (1u << 8);
@@ -472,6 +478,12 @@ void Engine::reset() {
     for (auto& levelAtom : impl_->trackLevels) {
         levelAtom.store(0.0f, std::memory_order_relaxed);
     }
+    for (auto& phAtom : impl_->trackPlayheads) {
+        phAtom.store(-1.0f, std::memory_order_relaxed);
+    }
+    for (auto& statusAtom : impl_->trackLiveStatuses) {
+        statusAtom.store(0u, std::memory_order_relaxed);
+    }
     impl_->syncActiveVoiceSamples();
 }
 
@@ -487,6 +499,12 @@ void Engine::panic() noexcept {
     impl_->masterBus.panic();
     for (auto& levelAtom : impl_->trackLevels) {
         levelAtom.store(0.0f, std::memory_order_relaxed);
+    }
+    for (auto& phAtom : impl_->trackPlayheads) {
+        phAtom.store(-1.0f, std::memory_order_relaxed);
+    }
+    for (auto& statusAtom : impl_->trackLiveStatuses) {
+        statusAtom.store(0u, std::memory_order_relaxed);
     }
     impl_->syncActiveVoiceSamples();
 }
@@ -577,6 +595,7 @@ void Engine::process(float* left,
                                            * impl_->masterTuningRatio;
                 const bool pitchModified = std::abs(combinedPitch - 1.0) > 1.0e-6;
                 dsp::VoiceSettings voiceSettings;
+                voiceSettings.loop = false;
                 voiceSettings.autoTune = resolveAutoTune(
                     *samplePtr, trackCfg, trackCfg.targetKey, -1, -1, hit.semitone, pitchModified, effectiveBpm);
                 const int rawSemitone = voiceSettings.autoTune.enabled ? 0 : hit.semitone;
@@ -725,6 +744,7 @@ void Engine::process(float* left,
             voiceSettings.subSampleOffset = hit.subSampleOffset;
             voiceSettings.fineTuneCents = hit.fineTuneCents;
             voiceSettings.accentGain = hit.accentGain;
+            voiceSettings.loop = false;
             const bool pitchModified = std::abs(combinedPitch - 1.0) > 1.0e-6;
             voiceSettings.autoTune = resolveAutoTune(
                 *samplePtr, cfg, cfg.targetKey, -1, -1, hit.step.semitoneOffset, pitchModified, effectiveBpm);
@@ -757,6 +777,13 @@ void Engine::process(float* left,
 
     impl_->masterBus.process(left, right, numSamples, impl_->masterVolume.load(std::memory_order_relaxed));
 
+    for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
+        const float ph = impl_->tracks[static_cast<size_t>(trackIdx)].activePlayhead();
+        impl_->trackPlayheads[static_cast<size_t>(trackIdx)].store(ph, std::memory_order_relaxed);
+        if (ph < 0.0f) {
+            impl_->trackLiveStatuses[static_cast<size_t>(trackIdx)].store(0u, std::memory_order_relaxed);
+        }
+    }
     impl_->syncActiveVoiceSamples();
     impl_->audioAckGen.store(seenGen, std::memory_order_release);
 }
@@ -792,6 +819,7 @@ void Engine::noteOn(int channel1to16, int midiNote, float velocity) noexcept {
         }
         dsp::VoiceSettings voiceSettings;
         voiceSettings.midiNote = midiNote;
+        voiceSettings.loop = cfg.loop;
         const bool pitchModified = std::abs(combinedPitch - 1.0) > 1.0e-6;
         if (routing == MidiRouting::Octaves) {
             voiceSettings.autoTune = resolveAutoTune(
@@ -801,6 +829,16 @@ void Engine::noteOn(int channel1to16, int midiNote, float velocity) noexcept {
             voiceSettings.autoTune = resolveAutoTune(
                 *samplePtr, cfg, -1, -1, midiNote, 0, pitchModified, impl_->currentBpm);
         }
+        int tuneAction = 0;
+        if (voiceSettings.autoTune.enabled) {
+            tuneAction = (voiceSettings.autoTune.hasClearTone || voiceSettings.autoTune.harmonicFocus) ? 1 : 2;
+        }
+        const uint32_t tempoBit = (std::abs(voiceSettings.autoTune.timeStretchRatio - 1.0) > 1.0e-4) ? 1u : 0u;
+        const uint32_t packedStatus = static_cast<uint32_t>(midiNote + 1)
+            | (static_cast<uint32_t>(tuneAction) << 8)
+            | (tempoBit << 10);
+        impl_->trackLiveStatuses[static_cast<size_t>(trackIdx)].store(packedStatus, std::memory_order_relaxed);
+
         auto& track = impl_->tracks[static_cast<size_t>(trackIdx)];
         track.triggerVoice(samplePtr, velocity, 0, impl_->sampleRate, cfg, voiceSettings, combinedPitch);
         track.setPitchBendMultiplier(combinedPitch);
@@ -1058,6 +1096,7 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
     const int nextRoot = std::clamp(settings.rootNote, -1, 127);
     const int nextMode = std::clamp(static_cast<int>(settings.mode), 0, 1);
     const int nextTuneMode = std::clamp(static_cast<int>(settings.tuneMode), 0, 2);
+    const int nextTempoMult = std::clamp(settings.tempoMult, 0, 2);
 
     const bool unchanged = dst.midiChannel.load(std::memory_order_relaxed) == nextCh
         && dst.volume.load(std::memory_order_relaxed) == nextVol
@@ -1079,7 +1118,9 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
         && dst.rootNote.load(std::memory_order_relaxed) == nextRoot
         && dst.mode.load(std::memory_order_relaxed) == nextMode
         && dst.tempoMatch.load(std::memory_order_relaxed) == settings.tempoMatch
-        && dst.tuneMode.load(std::memory_order_relaxed) == nextTuneMode;
+        && dst.tuneMode.load(std::memory_order_relaxed) == nextTuneMode
+        && dst.loop.load(std::memory_order_relaxed) == settings.loop
+        && dst.tempoMult.load(std::memory_order_relaxed) == nextTempoMult;
     if (unchanged) {
         return;
     }
@@ -1105,6 +1146,8 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
     dst.mode.store(nextMode, std::memory_order_relaxed);
     dst.tempoMatch.store(settings.tempoMatch, std::memory_order_relaxed);
     dst.tuneMode.store(nextTuneMode, std::memory_order_relaxed);
+    dst.loop.store(settings.loop, std::memory_order_relaxed);
+    dst.tempoMult.store(nextTempoMult, std::memory_order_relaxed);
     impl_->trackSettingsRev.fetch_add(1, std::memory_order_release);
 }
 
@@ -1272,6 +1315,29 @@ float Engine::trackLevel(int track) const noexcept {
         return 0.0f;
     }
     return impl_->trackLevels[static_cast<size_t>(track)].load(std::memory_order_relaxed);
+}
+
+float Engine::trackPlayhead(int track) const noexcept {
+    if (track < 0 || track >= kMaxTracks) {
+        return -1.0f;
+    }
+    return impl_->trackPlayheads[static_cast<size_t>(track)].load(std::memory_order_relaxed);
+}
+
+TrackLiveStatus Engine::trackLiveStatus(int track) const noexcept {
+    if (track < 0 || track >= kMaxTracks) {
+        return {};
+    }
+    const uint32_t packed = impl_->trackLiveStatuses[static_cast<size_t>(track)].load(std::memory_order_relaxed);
+    const int encodedNote = static_cast<int>(packed & 0xffu);
+    if (encodedNote <= 0 || encodedNote > 128) {
+        return {};
+    }
+    return {
+        encodedNote - 1,
+        static_cast<int>((packed >> 8) & 0x3u),
+        ((packed >> 10) & 0x1u) != 0
+    };
 }
 
 SongPosition Engine::playingSongPosition() const noexcept {

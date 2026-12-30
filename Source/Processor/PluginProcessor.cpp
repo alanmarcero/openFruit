@@ -144,7 +144,9 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
             raw(params::trackId(params::TrackParam::RootNote, i)),
             raw(params::trackId(params::TrackParam::Mode, i)),
             raw(params::trackId(params::TrackParam::TempoMatch, i)),
-            raw(params::trackId(params::TrackParam::TuneMode, i))
+            raw(params::trackId(params::TrackParam::TuneMode, i)),
+            raw(params::trackId(params::TrackParam::Loop, i)),
+            raw(params::trackId(params::TrackParam::TempoMult, i))
         };
     }
 
@@ -1025,7 +1027,9 @@ void OpenFruitAudioProcessor::mutateCurrentPatch(float amount) {
             || id.startsWith("track_root_")
             || id.startsWith("track_mode_")
             || id.startsWith("track_tempo_match_")
-            || id.startsWith("track_tune_mode_");
+            || id.startsWith("track_tune_mode_")
+            || id.startsWith("track_loop_")
+            || id.startsWith("track_tempo_mult_");
     };
 
     std::vector<std::pair<juce::RangedAudioParameter*, float>> beforeValues;
@@ -1285,6 +1289,8 @@ void OpenFruitAudioProcessor::syncParametersToEngine() {
         settings.tempoMatch = value(p.tempoMatch) > 0.5f;
         settings.tuneMode = static_cast<engine::TuneMode>(
             std::clamp(juce::roundToInt(value(p.tuneMode)), 0, 2));
+        settings.loop = value(p.loop) > 0.5f;
+        settings.tempoMult = std::clamp(juce::roundToInt(value(p.tempoMult)), 0, 2);
         engine_.setTrackSettings(i, settings);
     }
 }

@@ -1739,17 +1739,46 @@ TEST_CASE("Transport MIDI mode toggles Octaves/Channels and tracks display their
     editor->refresh();
     CHECK(octaveLabel->getText() == "Oct 2 (C2-B2)");
 
-    // Clicking Channels switches track badges to Ch N and shows the MIDI channel dropdown.
+    // Clicking Channels switches track badges to Ch N, shows the MIDI channel dropdown, and keeps Nat badge.
     click(*channelsBtn);
     editor->refresh();
     CHECK(row0->midiBadge() == "Ch 1");
     CHECK(findVisible<juce::ComboBox>(*editor, "MIDI input") != nullptr);
     CHECK(findVisible<juce::Label>(*editor, "MIDI octave") == nullptr);
+    auto* waveView = findVisible<WaveformView>(*editor, "Track waveform");
+    REQUIRE(waveView != nullptr);
+    CHECK(waveView->overlayBadge().contains("Nat "));
 
     // Clicking Octaves switches back cleanly.
     click(*octavesBtn);
     editor->refresh();
     CHECK(row0->midiBadge() == "Oct 3");
+    CHECK(waveView->overlayBadge().contains("Nat "));
+
+    // Live MIDI note playback populates the waveform live key/action badge and panic clears it.
+    editor->selectTrack(0);
+    processor.prepareToPlay(48000.0, 256);
+    processor.engine().noteOn(1, 60, 0.9f); // C3 on Track 1 (Oct 3)
+    juce::AudioBuffer<float> liveBuf(2, 256);
+    juce::MidiBuffer emptyMidi;
+    processor.processBlock(liveBuf, emptyMidi);
+    editor->refresh();
+    CHECK(waveView->liveBadge().startsWith("C3 | "));
+    processor.engine().panic();
+    editor->refresh();
+    CHECK(waveView->liveBadge().isEmpty());
+
+    // Clicking the Track waveform auditions the selected track directly.
+    waveView->mouseDown(juce::MouseEvent(
+        juce::Desktop::getInstance().getMainMouseSource(),
+        waveView->getLocalBounds().getCentre().toFloat(),
+        juce::ModifierKeys::leftButtonModifier,
+        1.0f, 0.0f, 0.0f, 0.0f, 0.0f, waveView, waveView, juce::Time::getCurrentTime(),
+        waveView->getLocalBounds().getCentre().toFloat(), juce::Time::getCurrentTime(), 1, false));
+    liveBuf.clear();
+    processor.processBlock(liveBuf, emptyMidi);
+    CHECK(processor.engine().trackPlayhead(0) >= 0.0f);
+    processor.engine().panic();
 
     // Tempo match buttons on the track row and inspector stay in sync with track_tempo_match_0.
     editor->selectTrack(0);
@@ -1786,6 +1815,44 @@ TEST_CASE("Transport MIDI mode toggles Octaves/Channels and tracks display their
     click(*lockBtn);
     editor->refresh();
     CHECK(tuneModeRaw->load() == 1.0f);
+
+    // Loop toggle button binds cleanly to track_loop_0.
+    const auto* loopRaw = processor.apvts().getRawParameterValue(
+        openfruit::params::trackId(openfruit::params::TrackParam::Loop, 0));
+    REQUIRE(loopRaw->load() == 0.0f);
+    auto* loopBtn = findButton(*editor, "Loop");
+    REQUIRE(loopBtn != nullptr);
+    click(*loopBtn);
+    editor->refresh();
+    CHECK(loopRaw->load() == 1.0f);
+    click(*loopBtn);
+    editor->refresh();
+    CHECK(loopRaw->load() == 0.0f);
+
+    // Tempo speed multiplier button cycles 1x -> 2x -> 1/2x -> 1x on track_tempo_mult_0.
+    const auto* multRaw = processor.apvts().getRawParameterValue(
+        openfruit::params::trackId(openfruit::params::TrackParam::TempoMult, 0));
+    REQUIRE(multRaw->load() == 1.0f);
+    auto* multBtn = findButton(*editor, "1x");
+    REQUIRE(multBtn != nullptr);
+    click(*multBtn);
+    editor->refresh();
+    CHECK(multRaw->load() == 2.0f);
+    CHECK(multBtn->getButtonText() == "2x");
+    click(*multBtn);
+    editor->refresh();
+    CHECK(multRaw->load() == 0.0f);
+    CHECK(multBtn->getButtonText() == "1/2x");
+    click(*multBtn);
+    editor->refresh();
+    CHECK(multRaw->load() == 1.0f);
+    CHECK(multBtn->getButtonText() == "1x");
+
+    // Pressing Escape while MIDI Learn is active cancels learning immediately.
+    processor.midiCc().startLearn(openfruit::params::trackId(openfruit::params::TrackParam::Volume, 0));
+    REQUIRE(processor.midiCc().isLearning());
+    CHECK(editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK_FALSE(processor.midiCc().isLearning());
 
     // Sample browser displays active Octaves MIDI hint by default and switches to Channels hint.
     editor->openSampleBrowser(0);

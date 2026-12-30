@@ -391,3 +391,89 @@ TEST_CASE("loadSampleFile lowers a loud file to the peak ceiling and keeps its d
 
     tempDir.deleteRecursively();
 }
+
+TEST_CASE("WAV acid chunk extracts loop tempo, infers from numBeats fallback, and ignores one-shots", "[AudioDecoder][bpm]") {
+    const auto buildAcidWav = [](uint32_t acidFlags, uint32_t numBeats, float acidTempo, uint32_t numFrames) {
+        constexpr uint32_t fmtSize = 16;
+        constexpr uint32_t acidSize = 24;
+        const uint32_t dataBytes = numFrames * 2;
+        std::vector<uint8_t> wav(12 + 8 + fmtSize + 8 + acidSize + 8 + dataBytes, 0);
+
+        std::memcpy(wav.data(), "RIFF", 4);
+        writeU32LE(wav.data() + 4, static_cast<uint32_t>(wav.size() - 8));
+        std::memcpy(wav.data() + 8, "WAVE", 4);
+
+        size_t off = 12;
+        std::memcpy(wav.data() + off, "fmt ", 4);
+        writeU32LE(wav.data() + off + 4, fmtSize);
+        writeU16LE(wav.data() + off + 8, 1);
+        writeU16LE(wav.data() + off + 10, 1);
+        writeU32LE(wav.data() + off + 12, 4000);
+        writeU32LE(wav.data() + off + 16, 8000);
+        writeU16LE(wav.data() + off + 20, 2);
+        writeU16LE(wav.data() + off + 22, 16);
+        off += 8 + fmtSize;
+
+        std::memcpy(wav.data() + off, "acid", 4);
+        writeU32LE(wav.data() + off + 4, acidSize);
+        writeU32LE(wav.data() + off + 8, acidFlags);
+        writeU32LE(wav.data() + off + 20, numBeats);
+        uint32_t tempoBits = 0;
+        std::memcpy(&tempoBits, &acidTempo, sizeof(float));
+        writeU32LE(wav.data() + off + 28, tempoBits);
+        off += 8 + acidSize;
+
+        std::memcpy(wav.data() + off, "data", 4);
+        writeU32LE(wav.data() + off + 4, dataBytes);
+        return wav;
+    };
+
+    const juce::File tempDir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                   .getChildFile("openfruit_acid_bpm_tests");
+    tempDir.deleteRecursively();
+    REQUIRE(tempDir.createDirectory());
+
+    // 1. Explicit acid float tempo (132.5 BPM) on a loop WAV.
+    {
+        const auto wav = buildAcidWav(0u, 4u, 132.5f, 4000u);
+        const auto mem = decodeAudioMemory(wav.data(), wav.size());
+        REQUIRE(mem.has_value());
+        CHECK_THAT(mem->embeddedBpm, Catch::Matchers::WithinAbs(132.5, 1e-4));
+
+        const juce::File file = tempDir.getChildFile("loop_acid_tempo.wav");
+        REQUIRE(file.replaceWithData(wav.data(), wav.size()));
+        const auto disk = decodeAudioFile(file.getFullPathName().toStdString());
+        REQUIRE(disk.has_value());
+        CHECK_THAT(disk->embeddedBpm, Catch::Matchers::WithinAbs(132.5, 1e-4));
+    }
+
+    // 2. Zero acid tempo falls back to numBeats / duration (8 beats in 3.75 s = 128.0 BPM).
+    {
+        const auto wav = buildAcidWav(0u, 8u, 0.0f, 15000u); // 15000 / 4000 Hz = 3.75 s
+        const auto mem = decodeAudioMemory(wav.data(), wav.size());
+        REQUIRE(mem.has_value());
+        CHECK_THAT(mem->embeddedBpm, Catch::Matchers::WithinAbs(128.0, 1e-3));
+
+        const juce::File file = tempDir.getChildFile("loop_acid_beats.wav");
+        REQUIRE(file.replaceWithData(wav.data(), wav.size()));
+        const auto disk = decodeAudioFile(file.getFullPathName().toStdString());
+        REQUIRE(disk.has_value());
+        CHECK_THAT(disk->embeddedBpm, Catch::Matchers::WithinAbs(128.0, 1e-3));
+    }
+
+    // 3. One-shot acid flag (bit 0 = 1) must be ignored even if a placeholder tempo is present.
+    {
+        const auto wav = buildAcidWav(1u, 4u, 120.0f, 4000u);
+        const auto mem = decodeAudioMemory(wav.data(), wav.size());
+        REQUIRE(mem.has_value());
+        CHECK(mem->embeddedBpm == 0.0);
+
+        const juce::File file = tempDir.getChildFile("oneshot_acid.wav");
+        REQUIRE(file.replaceWithData(wav.data(), wav.size()));
+        const auto disk = decodeAudioFile(file.getFullPathName().toStdString());
+        REQUIRE(disk.has_value());
+        CHECK(disk->embeddedBpm == 0.0);
+    }
+
+    tempDir.deleteRecursively();
+}

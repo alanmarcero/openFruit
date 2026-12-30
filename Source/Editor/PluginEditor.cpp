@@ -568,6 +568,10 @@ void OpenFruitAudioProcessorEditor::updateHoverInfo() {
 
 bool OpenFruitAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        if (processor_.midiCc().isLearning()) {
+            processor_.midiCc().cancelLearn();
+            return true;
+        }
         if (auto* browser = channelRack_.activeBrowser(); browser != nullptr && browser->clearSearchIfNotEmpty())
             return true;
         if (presetBrowser_.isVisible() && presetBrowser_.clearSearchIfNotEmpty())

@@ -81,7 +81,10 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     trackPage_.addAndMakeVisible(browseBtn_);
 
     trackWaveform_.setTitle("Track waveform");
-    trackWaveform_.setTooltip("Waveform and detected pitch for the selected track");
+    trackWaveform_.setTooltip("Click to audition, or drop an audio file to replace");
+    trackWaveform_.onClick = [this] {
+        processor_.engine().triggerTrack(trackIdx_);
+    };
     trackPage_.addAndMakeVisible(trackWaveform_);
 
     modeLabel_.setText("PLAY", juce::dontSendNotification);
@@ -159,6 +162,18 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
           "Lock: monophonic pitch-lock with contour tracking and adaptive harmonic focus (natural in-tune root plays unaltered)",
           "Shift: polyphonic time-preserving transpose for chords, multi-note melody loops (e.g. G-A-E to C-D-A), and Tempo Match" });
     trackPage_.addAndMakeVisible(tuneModeSeg_);
+
+    tempoMultBtn_.setTitle("Tempo speed");
+    tempoMultBtn_.setTooltip("Cycle Tempo Match speed: 1/2x (half-time), 1x (normal), or 2x (double-time)");
+    tempoMultBtn_.getProperties().set(prop::kSmallButton, true);
+    tempoMultBtn_.getProperties().set(prop::kMonoFont, true);
+    trackPage_.addAndMakeVisible(tempoMultBtn_);
+
+    loopBtn_.setTitle("Track loop");
+    loopBtn_.setTooltip("Repeat this sample seamlessly while a MIDI note is held (stops on release or DAW stop)");
+    loopBtn_.getProperties().set(prop::kSmallButton, true);
+    loopBtn_.setClickingTogglesState(true);
+    trackPage_.addAndMakeVisible(loopBtn_);
 
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
         const auto& spec = kTrackKnobSpecs[i];
@@ -335,6 +350,8 @@ InspectorPanel::~InspectorPanel() {
     registry_.unregisterControl(&modeSeg_);
     registry_.unregisterControl(&tempoMatchBtn_);
     registry_.unregisterControl(&tuneModeSeg_);
+    registry_.unregisterControl(&tempoMultBtn_);
+    registry_.unregisterControl(&loopBtn_);
 }
 
 void InspectorPanel::setPalette(const Palette& palette) {
@@ -359,6 +376,8 @@ void InspectorPanel::setPalette(const Palette& palette) {
     rootLabel_.setColour(juce::Label::textColourId, palette.textDim);
     tuneModeLabel_.setColour(juce::Label::textColourId, palette.textDim);
     tuneModeSeg_.setAccentColour(palette.accentPrimary);
+    tempoMultBtn_.setColour(juce::TextButton::buttonOnColourId, palette.accentSecondary);
+    loopBtn_.setColour(juce::TextButton::buttonOnColourId, palette.accentPrimary);
     stepRateSeg_.setAccentColour(palette.accentPrimary);
     trackWaveform_.setPalette(palette);
     for (auto& knob : trackKnobs_) {
@@ -480,6 +499,51 @@ void InspectorPanel::bindTrackControls() {
     const int tuneModeVal = juce::jlimit(0, 2, juce::roundToInt(processor_.midiCc().valueFor(tuneModeParamId)));
     tuneModeSeg_.setSelectedIndex(tuneModeVal, juce::dontSendNotification);
 
+    const auto tempoMultParamId = params::trackId(params::TrackParam::TempoMult, trackIdx_);
+    tempoMultBtn_.setComponentID(tempoMultParamId);
+    tempoMultAttachment_.reset();
+    const auto updateTempoMultLabel = [this](int idx) {
+        static constexpr std::array<const char*, 3> kLabels { "1/2x", "1x", "2x" };
+        const int clamped = juce::jlimit(0, 2, idx);
+        tempoMultBtn_.setButtonText(kLabels[static_cast<size_t>(clamped)]);
+        tempoMultBtn_.setToggleState(tempoMatchBtn_.getToggleState() && clamped != 1, juce::dontSendNotification);
+    };
+    if (auto* param = processor_.apvts().getParameter(tempoMultParamId)) {
+        tempoMultAttachment_ = std::make_unique<juce::ParameterAttachment>(*param,
+            [updateTempoMultLabel](float value) {
+                updateTempoMultLabel(juce::roundToInt(value));
+            });
+        tempoMultAttachment_->sendInitialUpdate();
+        tempoMultBtn_.onClick = [this, tempoMultParamId] {
+            static constexpr std::array<int, 3> kCycleOrder { 1, 2, 0 }; // 1/2x->1x, 1x->2x, 2x->1/2x
+            const int cur = juce::jlimit(0, 2, juce::roundToInt(processor_.midiCc().valueFor(tempoMultParamId)));
+            const int next = kCycleOrder[static_cast<size_t>(cur)];
+            tempoMultAttachment_->setValueAsCompleteGesture(static_cast<float>(next));
+            refreshTrackView();
+        };
+    }
+    tempoMultBtn_.onPopupMenu = [this, tempoMultParamId] {
+        showThreeItemParamMenu(tempoMultBtn_, processor_, tempoMultParamId, &registry_);
+    };
+    registry_.registerControl(tempoMultBtn_, tempoMultParamId,
+        [updateTempoMultLabel](float effectiveValue) {
+            updateTempoMultLabel(juce::roundToInt(effectiveValue));
+        });
+
+    const auto loopParamId = params::trackId(params::TrackParam::Loop, trackIdx_);
+    loopAttachment_.reset();
+    if (auto* param = processor_.apvts().getParameter(loopParamId)) {
+        loopAttachment_ = std::make_unique<juce::ParameterAttachment>(*param,
+            [this](float value) {
+                loopBtn_.setToggleState(value > 0.5f, juce::dontSendNotification);
+            });
+        loopAttachment_->sendInitialUpdate();
+        loopBtn_.onClick = [this] {
+            loopAttachment_->setValueAsCompleteGesture(loopBtn_.getToggleState() ? 1.0f : 0.0f);
+        };
+    }
+    bindToggleControl(loopBtn_, processor_, loopParamId, &registry_);
+
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
         const auto& spec = kTrackKnobSpecs[i];
         const auto paramId = params::trackId(spec.param, trackIdx_);
@@ -514,10 +578,21 @@ void InspectorPanel::refreshTrackView() {
         params::trackId(params::TrackParam::TempoMatch, trackIdx_)) > 0.5f;
     tempoMatchBtn_.setToggleState(tempoMatched, juce::dontSendNotification);
 
+    const int tempoMultVal = juce::jlimit(
+        0, 2,
+        juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::TempoMult, trackIdx_))));
+    static constexpr std::array<const char*, 3> kMultLabels { "1/2x", "1x", "2x" };
+    tempoMultBtn_.setButtonText(kMultLabels[static_cast<size_t>(tempoMultVal)]);
+    tempoMultBtn_.setToggleState(tempoMatched && tempoMultVal != 1, juce::dontSendNotification);
+    tempoMultBtn_.setAlpha(tempoMatched ? 1.0f : 0.45f);
+
     const int tuneModeVal = juce::jlimit(
         0, 2,
         juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::TuneMode, trackIdx_))));
     tuneModeSeg_.setSelectedIndex(tuneModeVal, juce::dontSendNotification);
+    const bool looped = processor_.midiCc().valueFor(
+        params::trackId(params::TrackParam::Loop, trackIdx_)) > 0.5f;
+    loopBtn_.setToggleState(looped, juce::dontSendNotification);
 
     const bool isMidiInput = processor_.midiCc().valueFor(
         params::trackId(params::TrackParam::Mode, trackIdx_)) > 0.5f;
@@ -526,18 +601,18 @@ void InspectorPanel::refreshTrackView() {
     const int manualRootVal = juce::roundToInt(
         processor_.midiCc().valueFor(params::trackId(params::TrackParam::RootNote, trackIdx_)));
 
-    int naturalPc = 0;
-    if (manualRootVal >= 0) {
-        naturalPc = ((manualRootVal % 12) + 12) % 12;
-    }
-    if (manualRootVal < 0 && sample != nullptr && sample->isLoaded && sample->tone.hasClearTone) {
-        naturalPc = ((sample->tone.midiNote % 12) + 12) % 12;
-    }
+    const int naturalPc = engine::naturalAnchorPitchClass(sample.get(), manualRootVal);
     const juce::String naturalPitchName = juce::String(engine::midiNoteName(naturalPc + 12)).dropLastCharacters(1);
-    const juce::String naturalKeyText = (assignedOctave != engine::kNoMidiOctave)
-        ? (naturalPitchName + juce::String(assignedOctave))
-        : naturalPitchName;
+    juce::String naturalKeyText = naturalPitchName;
+    if (!isChannels && assignedOctave != engine::kNoMidiOctave) {
+        naturalKeyText += juce::String(assignedOctave);
+    }
+    if (isChannels) {
+        const int chanNaturalOctave = (manualRootVal >= 0) ? ((manualRootVal / 12) - 2) : 3;
+        naturalKeyText += juce::String(chanNaturalOctave);
+    }
 
+    tempoMatchBtn_.setTooltip("Tempo match loop to DAW BPM without changing pitch");
     if (sample != nullptr && sample->isLoaded) {
         const bool autoUsesLock = (manualRootVal >= 0 || sample->tone.hasClearTone)
             && !sample->pitchContour.isPolyphonic;
@@ -547,28 +622,38 @@ void InspectorPanel::refreshTrackView() {
                 : "Auto (active: Transpose for chords, multi-note loop, or percussion): shifts all notes uniformly while keeping duration and Tempo Match intact");
 
         const bool showBpm = tempoMatched && sample->detectedBpm > 10.0;
-        const bool showNat = !isChannels && isMidiInput && assignedOctave != engine::kNoMidiOctave;
+        const bool showNat = isMidiInput && (isChannels || assignedOctave != engine::kNoMidiOctave);
+        juce::String bpmSuffix = juce::String(sample->detectedBpm, 1) + " BPM";
+        if (tempoMultVal != 1) {
+            bpmSuffix = juce::String(sample->detectedBpm, 0) + " " + kMultLabels[static_cast<size_t>(tempoMultVal)];
+        }
         if (showBpm && showNat) {
-            const juce::String shortTone = (sample->tone.hasClearTone ? "" : "~") + juce::String(sample->tone.noteName);
-            badge = shortTone + " | " + juce::String(engine::formatDuration(sample->tone))
-                + " | " + juce::String(sample->detectedBpm, 1) + " BPM | Nat " + naturalKeyText;
+            const juce::String prefix = sample->tone.hasClearTone ? "" : "~";
+            badge = prefix + juce::String(sample->tone.noteName) + " | "
+                + juce::String(engine::formatDuration(sample->tone))
+                + " | " + bpmSuffix + " | Nat " + naturalKeyText;
         }
         if (!(showBpm && showNat)) {
             badge = juce::String(engine::formatTone(sample->tone)) + " | "
                 + juce::String(engine::formatDuration(sample->tone));
             if (showBpm) {
-                badge += " | " + juce::String(sample->detectedBpm, 1) + " BPM";
+                badge += " | " + bpmSuffix;
             }
             if (showNat) {
                 badge += " | Nat " + naturalKeyText;
             }
         }
-        trackWaveform_.setTooltip(name + " — " + badge + " (drop audio file to replace)");
-        tempoMatchBtn_.setTooltip("Tempo match loop to DAW BPM without changing pitch (detected "
-                                  + juce::String(sample->detectedBpm, 1) + " BPM)");
+        trackWaveform_.setTooltip(name + " — " + badge + " (click to audition, drop audio file to replace)");
+        juce::String tempoTip = "Tempo match loop to DAW BPM without changing pitch (detected "
+            + juce::String(sample->detectedBpm, 1) + " BPM";
+        if (tempoMultVal != 1) {
+            tempoTip += ", " + juce::String(kMultLabels[static_cast<size_t>(tempoMultVal)]) + " speed";
+        }
+        tempoTip += ")";
+        tempoMatchBtn_.setTooltip(tempoTip);
     }
     if (sample == nullptr)
-        trackWaveform_.setTooltip("Waveform and detected pitch for the selected track (drop audio file to load)");
+        trackWaveform_.setTooltip("Click to audition or drop an audio file to load");
 
     trackSampleLabel_.setColour(juce::Label::textColourId, missing ? palette_.danger : palette_.text);
     trackSampleLabel_.setText(name, juce::dontSendNotification);
@@ -580,6 +665,23 @@ void InspectorPanel::refreshTrackView() {
     trackWaveform_.setMissing(missing);
     stepWaveform_.setMissing(missing);
     trackWaveform_.setOverlayBadge(badge);
+    const float playhead = engine.trackPlayhead(trackIdx_);
+    trackWaveform_.setPlayhead(playhead);
+    juce::String liveBadge;
+    const auto liveStatus = engine.trackLiveStatus(trackIdx_);
+    if (playhead >= 0.0f && liveStatus.midiNote >= 0) {
+        const int livePc = ((liveStatus.midiNote % 12) + 12) % 12;
+        const int liveOct = (liveStatus.midiNote / 12) - 2;
+        const juce::String keyName = juce::String(engine::midiNoteName(livePc + 12)).dropLastCharacters(1)
+            + juce::String(liveOct);
+        static constexpr std::array<const char*, 3> kActionLabels { "Unaltered", "Lock", "Shift" };
+        const int actionIdx = juce::jlimit(0, 2, liveStatus.tuneAction);
+        liveBadge = keyName + " | " + kActionLabels[static_cast<size_t>(actionIdx)];
+        if (liveStatus.tempoSynced) {
+            liveBadge += " | Sync";
+        }
+    }
+    trackWaveform_.setLiveBadge(liveBadge);
 
     const int timingVal = juce::jlimit(
         0, 2,
@@ -614,6 +716,7 @@ void InspectorPanel::refreshTrackView() {
 }
 
 void InspectorPanel::refreshStepView() {
+    stepWaveform_.setPlayhead(processor_.engine().trackPlayhead(trackIdx_));
     const auto nextHeader = "Step " + juce::String(stepIdx_ + 1) + " | Track "
         + juce::String(trackIdx_ + 1).paddedLeft('0', 2);
     if (stepGestureOpen_) {
@@ -803,6 +906,10 @@ void InspectorPanel::resized() {
         tArea.removeFromTop(rowPad);
         auto tuneModeRow = tArea.removeFromTop(ctrlH);
         tuneModeLabel_.setBounds(tuneModeRow.removeFromLeft(34));
+        loopBtn_.setBounds(tuneModeRow.removeFromRight(52));
+        tuneModeRow.removeFromRight(4);
+        tempoMultBtn_.setBounds(tuneModeRow.removeFromRight(40));
+        tuneModeRow.removeFromRight(5);
         tuneModeSeg_.setBounds(tuneModeRow);
 
         tArea.removeFromTop(6);

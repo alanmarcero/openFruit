@@ -19,6 +19,13 @@ struct Transport {
     bool hostPlaying = false;
 };
 
+// Live playback status for the inspector waveform indicator (lock-free atomic snapshot).
+struct TrackLiveStatus {
+    int midiNote = -1;     // Last triggered MIDI note (0..127), or -1 when idle / sequenced
+    int tuneAction = 0;    // 0 = Unaltered, 1 = Pitch Lock, 2 = Transpose Shift
+    bool tempoSynced = false;
+};
+
 // Optional per-track output. When a track has a buffer here its voices render into it
 // instead of the main mix (pre master, pre limiter).
 struct TrackOutputs {
@@ -117,8 +124,10 @@ public:
     void collectGarbage();
 
     // Display [any]
-    [[nodiscard]] int currentStep(int track) const noexcept;   // 0..15, playhead column of that track
-    [[nodiscard]] float trackLevel(int track) const noexcept;  // decaying peak, 0..~1
+    [[nodiscard]] int currentStep(int track) const noexcept;     // 0..15, playhead column of that track
+    [[nodiscard]] float trackLevel(int track) const noexcept;    // decaying peak, 0..~1
+    [[nodiscard]] float trackPlayhead(int track) const noexcept; // active sample playhead 0..1, or -1 when idle
+    [[nodiscard]] TrackLiveStatus trackLiveStatus(int track) const noexcept;
     [[nodiscard]] SongPosition playingSongPosition() const noexcept;
 
 private:

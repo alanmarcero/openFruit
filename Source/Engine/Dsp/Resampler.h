@@ -18,6 +18,20 @@ void sampleSinc(const float* leftBuf,
                 float& outLeft,
                 float& outRight) noexcept;
 
+// Same as sampleSinc, but edge-clamps untrimmed loop boundaries within 18 samples of
+// regionStart/regionEnd so looping never introduces zero-padding Gibbs ringing at seams.
+void sampleSincEdgeClamped(const float* leftBuf,
+                           const float* rightBuf,
+                           int64_t length,
+                           double pos,
+                           double cutoffScale,
+                           int64_t regionStart,
+                           int64_t regionEnd,
+                           int startFadeLen,
+                           int endFadeLen,
+                           float& outLeft,
+                           float& outRight) noexcept;
+
 void sampleSincBatch(const float* leftBuf,
                      const float* rightBuf,
                      int64_t length,

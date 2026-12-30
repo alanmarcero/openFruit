@@ -195,3 +195,20 @@ TEST_CASE("SampleCodec restore populates contentKey in encode cache", "[processo
     CHECK(restoredCache.entries.front().contentKey.isNotEmpty());
     CHECK(restoredCache.entries.front().base64Flac.isNotEmpty());
 }
+
+TEST_CASE("SampleCodec persists embedded loop BPM across FLAC session save and restore", "[processor][state][bpm]") {
+    Engine source;
+    SampleEncodeCache cache;
+    std::vector<float> audio(22050, 0.25f); // 0.5 s at 44.1 kHz (duration alone would infer 120 BPM)
+    source.setSample(0, makeSample("acid_break", "acid_break.wav", 44100.0, { audio }, nullptr, 132.5));
+    REQUIRE(std::abs(source.sample(0)->detectedBpm - 132.5) < 1e-4);
+
+    const auto filesTree = makeSampleFiles(source, cache);
+
+    Engine dest;
+    SampleEncodeCache restoredCache;
+    restoreSampleFiles(filesTree, dest, restoredCache);
+
+    REQUIRE(dest.sample(0) != nullptr);
+    CHECK(std::abs(dest.sample(0)->detectedBpm - 132.5) < 1e-4);
+}

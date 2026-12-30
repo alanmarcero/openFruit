@@ -848,8 +848,17 @@ PitchContour analyzePitchContour(const float* mono, int64_t numFrames,
         double driftSqSum = 0.0;
         int driftCount = 0;
         std::array<int, 12> pitchClassCounts {};
-        const int64_t melodyStartFrame = std::max<int64_t>(
-            contour.transientEndFrame, static_cast<int64_t>(std::round(0.045 * sampleRate)));
+        int firstSustainedPc = -1;
+        int prevClearPc = -1;
+        int runCount = 0;
+        // Short one-shots (<0.8 s) skip the first 45 ms so pitch-swept drum attacks do not look
+        // like melody notes; longer loops start right after the initial transient to catch beat 1.
+        const bool isLoopLength = numFrames >= static_cast<int64_t>(std::round(0.8 * sampleRate));
+        int64_t melodyStartFrame = static_cast<int64_t>(contour.transientEndFrame);
+        if (!isLoopLength) {
+            const int64_t minDrumBody = static_cast<int64_t>(std::round(0.045 * sampleRate));
+            melodyStartFrame = std::max<int64_t>(melodyStartFrame, minDrumBody);
+        }
         for (int h = 0; h < hopCount; ++h) {
             const int64_t framePos = static_cast<int64_t>(h) * static_cast<int64_t>(contour.hopSamples);
             if (framePos < contour.transientEndFrame) {
@@ -869,6 +878,13 @@ PitchContour analyzePitchContour(const float* mono, int64_t numFrames,
                 const int midi = static_cast<int>(std::llround(69.0 + 12.0 * std::log2(static_cast<double>(hz) / 440.0)));
                 const int pc = ((midi % 12) + 12) % 12;
                 ++pitchClassCounts[static_cast<size_t>(pc)];
+                if (firstSustainedPc < 0) {
+                    runCount = (pc == prevClearPc) ? (runCount + 1) : 1;
+                    prevClearPc = pc;
+                    if (runCount >= 2) {
+                        firstSustainedPc = pc;
+                    }
+                }
             }
         }
         if (driftCount >= 2) {
@@ -884,15 +900,20 @@ PitchContour analyzePitchContour(const float* mono, int64_t numFrames,
                 sustainedPcs.push_back(pc);
             }
         }
-        for (size_t a = 0; a < sustainedPcs.size() && !contour.isPolyphonic; ++a) {
+        bool isMelodicLoop = false;
+        for (size_t a = 0; a < sustainedPcs.size() && !isMelodicLoop; ++a) {
             for (size_t b = a + 1; b < sustainedPcs.size(); ++b) {
                 const int diff = std::abs(sustainedPcs[b] - sustainedPcs[a]);
                 const int circularDist = std::min(diff, 12 - diff);
                 if (circularDist >= 2) {
-                    contour.isPolyphonic = true;
+                    isMelodicLoop = true;
                     break;
                 }
             }
+        }
+        if (isMelodicLoop) {
+            contour.isPolyphonic = true;
+            contour.melodicStartPitchClass = firstSustainedPc;
         }
     }
 
@@ -1115,6 +1136,142 @@ double estimateLoopBpm(const std::string& nameOrPath,
     }
 
     return std::clamp(bestBpm, 40.0, 240.0);
+}
+
+int estimateKeyFromFilename(const std::string& nameOrPath) {
+    if (nameOrPath.empty()) {
+        return -1;
+    }
+
+    const auto slashPos = nameOrPath.find_last_of("/\\");
+    std::string stem = nameOrPath;
+    if (slashPos != std::string::npos) {
+        stem = nameOrPath.substr(slashPos + 1);
+    }
+    const auto dotPos = stem.find_last_of('.');
+    if (dotPos != std::string::npos && dotPos > 0) {
+        stem = stem.substr(0, dotPos);
+    }
+
+    std::vector<std::string> tokens;
+    std::string current;
+    for (const char ch : stem) {
+        const bool isSep = (ch == '_' || ch == '-' || ch == ' ' || ch == '(' || ch == ')'
+                            || ch == '[' || ch == ']' || ch == '.');
+        if (isSep) {
+            if (!current.empty()) {
+                tokens.push_back(current);
+                current.clear();
+            }
+            continue;
+        }
+        current.push_back(ch);
+    }
+    if (!current.empty()) {
+        tokens.push_back(current);
+    }
+
+    const auto toLower = [](std::string s) {
+        std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+
+    const auto parseNotePrefix = [](const std::string& tok, int& outPc, size_t& outConsumed,
+                                    bool& outHasAccidental, bool& outUpperLead) -> bool {
+        if (tok.empty()) {
+            return false;
+        }
+        const char lead = tok[0];
+        outUpperLead = (lead >= 'A' && lead <= 'G');
+        const char upper = static_cast<char>(std::toupper(static_cast<unsigned char>(lead)));
+        int basePc = -1;
+        if (upper == 'C') basePc = 0;
+        if (upper == 'D') basePc = 2;
+        if (upper == 'E') basePc = 4;
+        if (upper == 'F') basePc = 5;
+        if (upper == 'G') basePc = 7;
+        if (upper == 'A') basePc = 9;
+        if (upper == 'B') basePc = 11;
+        if (basePc < 0) {
+            return false;
+        }
+        outConsumed = 1;
+        outHasAccidental = false;
+        if (tok.size() >= 2 && tok[1] == '#') {
+            basePc = (basePc + 1) % 12;
+            outConsumed = 2;
+            outHasAccidental = true;
+        }
+        if (tok.size() >= 2 && tok[1] == 'b') {
+            // Require uppercase note letter for flats so "dB" or lowercase words never false-match.
+            if (!outUpperLead) {
+                return false;
+            }
+            basePc = (basePc + 11) % 12;
+            outConsumed = 2;
+            outHasAccidental = true;
+        }
+        outPc = basePc;
+        return true;
+    };
+
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const std::string& tok = tokens[i];
+        const std::string low = toLower(tok);
+
+        // Rule A: "key" followed by a note token with optional quality (e.g. "loop_key_G", "key_gm").
+        if (low == "key" && i + 1 < tokens.size()) {
+            int pc = -1;
+            size_t consumed = 0;
+            bool hasAcc = false;
+            bool upperLead = false;
+            if (parseNotePrefix(tokens[i + 1], pc, consumed, hasAcc, upperLead)) {
+                const std::string keyRest = toLower(tokens[i + 1].substr(consumed));
+                if (keyRest.empty() || keyRest == "m" || keyRest == "min" || keyRest == "minor"
+                    || keyRest == "maj" || keyRest == "major") {
+                    return pc;
+                }
+            }
+        }
+
+        int pc = -1;
+        size_t consumed = 0;
+        bool hasAcc = false;
+        bool upperLead = false;
+        if (!parseNotePrefix(tok, pc, consumed, hasAcc, upperLead)) {
+            continue;
+        }
+
+        const std::string rest = toLower(tok.substr(consumed));
+
+        // Rule B: Explicit quality suffix in the same token (e.g. "Gm", "F#min", "C#maj", "Ebminor").
+        if (rest == "min" || rest == "minor" || rest == "maj" || rest == "major") {
+            return pc;
+        }
+        if (rest == "m" && (upperLead || hasAcc)) {
+            return pc;
+        }
+
+        // Rule C: Exact note token with accidental ("F#", "Bb") or uppercase note + octave ("G3", "C#4").
+        if (rest.empty() && hasAcc) {
+            return pc;
+        }
+        if (upperLead && rest.size() == 1 && rest[0] >= '0' && rest[0] <= '7') {
+            return pc;
+        }
+
+        // Rule D: Standalone note followed by explicit scale/quality keyword ("G_scale", "G_minor", "G_chords").
+        if (rest.empty() && i + 1 < tokens.size()) {
+            const std::string nextLow = toLower(tokens[i + 1]);
+            const bool isChordWord = upperLead && (nextLow == "chord" || nextLow == "chords");
+            if (isChordWord || nextLow == "scale" || nextLow == "key" || nextLow == "min"
+                || nextLow == "minor" || nextLow == "maj" || nextLow == "major") {
+                return pc;
+            }
+        }
+    }
+
+    return -1;
 }
 
 } // namespace openfruit::engine

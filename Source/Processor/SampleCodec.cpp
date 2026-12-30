@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 
@@ -147,6 +148,8 @@ juce::ValueTree makeSampleFiles(const engine::Engine& engine, SampleEncodeCache&
         use.setProperty("track", track, nullptr);
         use.setProperty("blob", found->second, nullptr);
         use.setProperty("name", juce::String(sample->name), nullptr);
+        if (std::isfinite(sample->detectedBpm) && sample->detectedBpm >= 40.0 && sample->detectedBpm <= 240.0)
+            use.setProperty("bpm", sample->detectedBpm, nullptr);
         files.addChild(use, -1, nullptr);
     }
 
@@ -216,8 +219,9 @@ void restoreSampleFiles(const juce::ValueTree& files, engine::Engine& engine, Sa
         if (!name.empty())
             sampleName = juce::String(name);
 
+        const double savedBpm = static_cast<double>(child.getProperty("bpm", 0.0));
         auto sample = engine::makeSample(sampleName.toStdString(), label.toStdString(),
-                                         reader->sampleRate, std::move(channelData));
+                                         reader->sampleRate, std::move(channelData), nullptr, savedBpm);
         if (sample == nullptr)
             continue;
 

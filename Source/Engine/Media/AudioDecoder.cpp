@@ -46,7 +46,12 @@ std::optional<DecodedAudio> readFromJuceReader(std::unique_ptr<juce::AudioFormat
     DecodedAudio result;
     result.sampleRate = reader->sampleRate;
     result.totalFrames = totalFrames;
+    const auto acidOneShotRaw = reader->metadataValues.getValue("acid_oneShot", {}).trim();
+    const bool isAcidOneShot = acidOneShotRaw.equalsIgnoreCase("1") || acidOneShotRaw.equalsIgnoreCase("true");
     for (const char* key : { "acid_tempo", "BPM", "TBPM", "TEMPO", "Meta_BPM", "bpm", "tempo" }) {
+        if (isAcidOneShot && std::strcmp(key, "acid_tempo") == 0) {
+            continue;
+        }
         const auto raw = reader->metadataValues.getValue(key, {});
         if (raw.isEmpty()) {
             continue;

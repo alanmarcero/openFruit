@@ -107,6 +107,7 @@ SamplePtr makeSample(std::string name,
     sample->pitchContour = analyzePitchContour(mono.data(), static_cast<int64_t>(mono.size()),
                                                sample->sampleRate, sample->tone);
     const std::string bpmLabel = sample->sourceLabel.empty() ? sample->name : sample->sourceLabel;
+    sample->pitchContour.filenameKeyPitchClass = estimateKeyFromFilename(bpmLabel);
     sample->detectedBpm = estimateLoopBpm(bpmLabel, mono.data(), static_cast<int64_t>(mono.size()),
                                           sample->sampleRate, embeddedBpm);
 

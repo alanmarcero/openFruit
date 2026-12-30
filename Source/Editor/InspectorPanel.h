@@ -95,6 +95,10 @@ private:
     std::unique_ptr<juce::ParameterAttachment> rootAttachment_;
     juce::Label tuneModeLabel_;
     SegmentedControl tuneModeSeg_;
+    MenuTextButton tempoMultBtn_ { "1x" };
+    std::unique_ptr<juce::ParameterAttachment> tempoMultAttachment_;
+    LockableToggleButton loopBtn_ { "Loop" };
+    std::unique_ptr<juce::ParameterAttachment> loopAttachment_;
     std::array<std::unique_ptr<FruitKnob>, 12> trackKnobs_;
 
     juce::Component stepPage_;

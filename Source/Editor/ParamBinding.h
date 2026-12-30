@@ -181,9 +181,13 @@ public:
     [[nodiscard]] bool isMissing() const noexcept { return isMissing_; }
     void setOverlayBadge(const juce::String& badge);
     [[nodiscard]] const juce::String& overlayBadge() const noexcept { return overlayBadge_; }
+    void setLiveBadge(const juce::String& badge);
+    [[nodiscard]] const juce::String& liveBadge() const noexcept { return liveBadge_; }
     void setTrimEditable(bool editable);
     void setTrimRegion(float start, float end, bool reversed);
+    void setPlayhead(float normalizedPos);
 
+    std::function<void()> onClick;
     std::function<void()> onTrimBegan;
     std::function<void(float start, float end)> onTrimChanged;
     std::function<void()> onTrimEnded;
@@ -205,10 +209,12 @@ private:
     engine::SamplePtr sample_;
     juce::Path waveformPath_;
     juce::String overlayBadge_;
+    juce::String liveBadge_;
     bool isMissing_ = false;
     bool trimEditable_ = false;
     float trimStart_ = 0.0f;
     float trimEnd_ = 1.0f;
+    float playhead_ = -1.0f;
     bool reversed_ = false;
     Handle dragging_ = Handle::None;
 };

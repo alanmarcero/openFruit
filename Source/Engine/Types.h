@@ -35,6 +35,9 @@ enum class TrackMode : int { Sequence = 0, MidiInput = 1 };
 // (default), or per-track MIDI channel 1..16 across the full keyboard.
 enum class MidiRouting : int { Octaves = 0, Channels = 1 };
 
+// Per-track Tempo Match multiplier choices: 0 = 1/2x (half-time), 1 = 1x (normal), 2 = 2x (double-time).
+inline constexpr std::array<double, 3> kTempoMultipliers { 0.5, 1.0, 2.0 };
+
 // Per-track pitch engine behavior: Auto chooses Pitch Lock for single-note tonal samples and
 // Transpose for chords, multi-note loops, and percussion; Lock forces monophonic contour &
 // harmonic focusing; Shift forces polyphonic time-preserving constant-interval transposition.
@@ -143,6 +146,8 @@ struct TrackSettings {
     TrackMode mode = TrackMode::MidiInput;
     bool tempoMatch = false; // Time-stretch loop playback to match DAW BPM without changing pitch
     TuneMode tuneMode = TuneMode::Auto;
+    bool loop = false;       // Repeat the sample seamlessly while held until note-off or transport stop
+    int tempoMult = 1;       // 0 = 1/2x, 1 = 1x, 2 = 2x Tempo Match speed multiplier
 };
 
 struct GrooveSettings {

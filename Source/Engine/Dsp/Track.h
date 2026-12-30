@@ -28,6 +28,7 @@ public:
     void setPitchBendMultiplier(double ratio) noexcept;
 
     [[nodiscard]] bool hasActiveVoices() const noexcept;
+    [[nodiscard]] float activePlayhead() const noexcept;
     [[nodiscard]] const std::array<Voice, kVoicesPerTrack>& voices() const noexcept { return voices_; }
 
 private:

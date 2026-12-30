@@ -5,6 +5,7 @@
 #include "FruitLookAndFeel.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
@@ -642,6 +643,14 @@ void SampleBrowserModal::paintCell(juce::Graphics& g, int rowNumber, int columnI
         g.setColour(palette_.accentPrimary);
         g.setFont(fonts_->mono(11.5f));
         g.drawText(engine::formatDuration(item.tone), badgeRect.toNearestInt(), juce::Justification::centred, false);
+        if (item.tone.durationSeconds >= 0.95 && area.getWidth() >= 114.0f) {
+            const double estBpm = engine::estimateLoopBpm(
+                item.fileName, nullptr, static_cast<int64_t>(std::llround(item.tone.durationSeconds * 44100.0)), 44100.0);
+            g.setColour(rowIsSelected ? palette_.text : palette_.textDim);
+            g.setFont(fonts_->mono(10.5f));
+            g.drawText(juce::String(juce::roundToInt(estBpm)) + " BPM",
+                       area.withTrimmedLeft(68.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        }
     }
 }
 
@@ -867,8 +876,8 @@ void SampleBrowserModal::resized() {
     table_.setBounds(area);
     auto& header = table_.getHeader();
     const int tableW = juce::jmax(100, table_.getWidth());
-    const int w1 = tableW * 46 / 100;
-    const int w2 = tableW * 38 / 100;
+    const int w1 = tableW * 44 / 100;
+    const int w2 = tableW * 34 / 100;
     header.setColumnWidth(1, w1);
     header.setColumnWidth(2, w2);
     header.setColumnWidth(3, juce::jmax(72, tableW - w1 - w2));

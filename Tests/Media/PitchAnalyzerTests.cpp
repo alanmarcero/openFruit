@@ -399,6 +399,29 @@ TEST_CASE("analyzePitchContour measures harmonicity, detects chords and multi-no
         const auto sample = makeSample("melody_120bpm", "melody_120bpm.wav", sr, { melody });
         REQUIRE(sample != nullptr);
         CHECK(sample->pitchContour.isPolyphonic);
+        // Untagged G -> A -> E loop anchors automatically on beat-1 tonic G (pitch class 7).
+        CHECK(sample->pitchContour.filenameKeyPitchClass == -1);
+        CHECK(sample->pitchContour.melodicStartPitchClass == 7);
+        CHECK(naturalAnchorPitchClass(sample.get(), -1) == 7);
+    }
+
+    // 3b. Untagged 4-bar fast eighth-note loop starting on G4 (250 ms beat 1) still anchors on G (7).
+    {
+        constexpr int noteFrames = 11025; // 0.25 s per note x 16 notes = 4.0 s
+        std::vector<float> fastRiff(noteFrames * 16, 0.0f);
+        const std::array<double, 4> pattern { 392.0, 440.0, 493.8833, 329.6276 }; // G4, A4, B4, E4
+        for (int n = 0; n < 16; ++n) {
+            const double hz = pattern[static_cast<size_t>(n % 4)];
+            for (int i = 0; i < noteFrames; ++i) {
+                const double t = static_cast<double>(i) / sr;
+                fastRiff[static_cast<size_t>(n * noteFrames + i)] =
+                    static_cast<float>(0.6 * std::sin(kTwoPi * hz * t));
+            }
+        }
+        const auto sample = makeSample("fast_riff", "fast_riff.wav", sr, { fastRiff });
+        REQUIRE(sample != nullptr);
+        CHECK(sample->pitchContour.isPolyphonic);
+        CHECK(sample->pitchContour.melodicStartPitchClass == 7);
     }
 
     // 4. Drum loop with 4 sharp hits: transientFrames captures internal hits.
@@ -434,4 +457,22 @@ TEST_CASE("analyzePitchContour measures harmonicity, detects chords and multi-no
         const double detected = estimateLoopBpm("reverb_loop.wav", tailedLoop.data(), loopFrames, sr);
         CHECK_THAT(detected, Catch::Matchers::WithinAbs(128.0, 2.0));
     }
+}
+
+TEST_CASE("estimateKeyFromFilename parses explicit musical loop key tags without false positives", "[PitchAnalyzer][key]") {
+    CHECK(estimateKeyFromFilename("G_scale_loop_128bpm.wav") == 7);
+    CHECK(estimateKeyFromFilename("Lead_Gm_124bpm.wav") == 7);
+    CHECK(estimateKeyFromFilename("Synth_F#m_128.wav") == 6);
+    CHECK(estimateKeyFromFilename("Chord_Bb_120bpm.wav") == 10);
+    CHECK(estimateKeyFromFilename("Pad_key_C_130bpm.wav") == 0);
+    CHECK(estimateKeyFromFilename("loop_key_gm_128bpm.wav") == 7);
+    CHECK(estimateKeyFromFilename("loop_key_cmaj.wav") == 0);
+    CHECK(estimateKeyFromFilename("G_chords_124bpm.wav") == 7);
+    CHECK(estimateKeyFromFilename("Bass_D3_loop.wav") == 2);
+    CHECK(estimateKeyFromFilename("Arp_Ebminor_132bpm.flac") == 3);
+    CHECK(estimateKeyFromFilename("Navel kick") == -1);
+    CHECK(estimateKeyFromFilename("kick_a.wav") == -1);
+    CHECK(estimateKeyFromFilename("snare_b.wav") == -1);
+    CHECK(estimateKeyFromFilename("hat_c.wav") == -1);
+    CHECK(estimateKeyFromFilename("808_dB_test.wav") == -1);
 }
