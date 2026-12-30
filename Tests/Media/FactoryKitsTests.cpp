@@ -123,3 +123,63 @@ TEST_CASE("All 16 tracks render finite audible audio for both factory kits", "[F
         }
     }
 }
+
+TEST_CASE("citrusKit polyphony and unaltered-root classification distinguishes chord stab from single-note bass", "[FactoryKits][autotune]") {
+    const auto& kit = citrusKit();
+    // Track 9 ("Pulp sub", F1 bass): clean single-note tone -> high harmonicity, monophonic.
+    const auto& pulpSub = kit[9];
+    REQUIRE(pulpSub != nullptr);
+    CHECK(pulpSub->tone.hasClearTone);
+    CHECK(pulpSub->pitchContour.harmonicity > 0.75f);
+    CHECK_FALSE(pulpSub->pitchContour.isPolyphonic);
+
+    // Track 11 ("Citrus stab", A3 + C4 + E4 minor chord): detected as polyphonic so Auto uses Transpose.
+    const auto& citrusStab = kit[11];
+    REQUIRE(citrusStab != nullptr);
+    CHECK(citrusStab->pitchContour.isPolyphonic);
+
+    // Track 2 ("Palm clap"): unclear broadband tone -> natural key C plays unaltered in Auto mode.
+    const auto& palmClap = kit[2];
+    REQUIRE(palmClap != nullptr);
+    CHECK_FALSE(palmClap->tone.hasClearTone);
+
+    // Exhaustive 16-track x 12-note Octaves-mode audit: every Citrus sample played across its full
+    // chromatic octave produces finite, bounded audio without instability or comb runaway.
+    constexpr double sr = 48000.0;
+    constexpr int blockFrames = 4096;
+    Engine engine;
+    engine.prepare(sr, blockFrames);
+    engine.setTrackCount(16);
+    std::vector<float> left(blockFrames, 0.0f);
+    std::vector<float> right(blockFrames, 0.0f);
+
+    for (int track = 0; track < kMaxTracks; ++track) {
+        const int oct = kTrackMidiOctaves[static_cast<size_t>(track)];
+        if (oct == kNoMidiOctave) {
+            continue;
+        }
+        engine.setSample(track, kit[static_cast<size_t>(track)]);
+        const int baseNote = (oct + 2) * 12;
+        const int maxOffset = (oct == 8) ? 7 : 11;
+        for (int offset = 0; offset <= maxOffset; ++offset) {
+            engine.panic();
+            engine.noteOn(1, baseNote + offset, 1.0f);
+            std::ranges::fill(left, 0.0f);
+            std::ranges::fill(right, 0.0f);
+            engine.process(left.data(), right.data(), blockFrames, { 120.0, 0.0, false });
+            float peak = 0.0f;
+            bool finite = true;
+            for (int i = 0; i < blockFrames; ++i) {
+                if (!std::isfinite(left[static_cast<size_t>(i)]) || !std::isfinite(right[static_cast<size_t>(i)])) {
+                    finite = false;
+                }
+                peak = std::max(peak, std::max(std::abs(left[static_cast<size_t>(i)]),
+                                               std::abs(right[static_cast<size_t>(i)])));
+            }
+            INFO("Track " << track << " (" << kit[static_cast<size_t>(track)]->name << ") note " << (baseNote + offset));
+            REQUIRE(finite);
+            REQUIRE(peak > 0.01f);
+            REQUIRE(peak <= 1.001f);
+        }
+    }
+}

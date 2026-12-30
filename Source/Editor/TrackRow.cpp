@@ -180,6 +180,7 @@ TrackRow::TrackRow(int trackIdx, OpenFruitAudioProcessor& processor, ParamRegist
 
     const auto muteId = params::trackId(params::TrackParam::Mute, trackIdx_);
     const auto soloId = params::trackId(params::TrackParam::Solo, trackIdx_);
+    const auto tempoId = params::trackId(params::TrackParam::TempoMatch, trackIdx_);
     const auto volId = params::trackId(params::TrackParam::Volume, trackIdx_);
     const auto panId = params::trackId(params::TrackParam::Pan, trackIdx_);
 
@@ -210,6 +211,20 @@ TrackRow::TrackRow(int trackIdx, OpenFruitAudioProcessor& processor, ParamRegist
     }
     bindToggleControl(soloBtn_, processor_, soloId, &registry_);
     addAndMakeVisible(soloBtn_);
+
+    tempoBtn_.setTitle("Tempo match");
+    tempoBtn_.setTooltip("Tempo match loop to DAW BPM for track " + juce::String(trackIdx_ + 1));
+    tempoBtn_.getProperties().set(prop::kSmallButton, true);
+    tempoBtn_.setClickingTogglesState(true);
+    if (auto* param = processor_.apvts().getParameter(tempoId)) {
+        tempoBtn_.onClick = [this, param] {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost(tempoBtn_.getToggleState() ? 1.0f : 0.0f);
+            param->endChangeGesture();
+        };
+    }
+    bindToggleControl(tempoBtn_, processor_, tempoId, &registry_);
+    addAndMakeVisible(tempoBtn_);
 
     levelKnob_.setSliderStyle(juce::Slider::RotaryVerticalDrag);
     levelKnob_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
@@ -297,6 +312,7 @@ TrackRow::TrackRow(int trackIdx, OpenFruitAudioProcessor& processor, ParamRegist
 TrackRow::~TrackRow() {
     registry_.unregisterControl(&muteBtn_);
     registry_.unregisterControl(&soloBtn_);
+    registry_.unregisterControl(&tempoBtn_);
     registry_.unregisterControl(&levelKnob_);
     registry_.unregisterControl(&panKnob_);
 }
@@ -305,6 +321,7 @@ void TrackRow::setPalette(const Palette& palette) {
     palette_ = palette;
     muteBtn_.setColour(juce::TextButton::buttonOnColourId, palette.danger);
     soloBtn_.setColour(juce::TextButton::buttonOnColourId, palette.accentSecondary);
+    tempoBtn_.setColour(juce::TextButton::buttonOnColourId, palette.accentPrimary);
     levelKnob_.setColour(juce::Slider::rotarySliderFillColourId, palette.accentPrimary);
     panKnob_.setColour(juce::Slider::rotarySliderFillColourId, palette.accentSecondary);
     prevSampleBtn_.setPalette(palette);
@@ -326,14 +343,20 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
     const auto& midiCc = processor_.midiCc();
     const bool muted = midiCc.valueFor(params::trackId(params::TrackParam::Mute, trackIdx_)) > 0.5f;
     const bool soloed = midiCc.valueFor(params::trackId(params::TrackParam::Solo, trackIdx_)) > 0.5f;
+    const bool tempoMatched = midiCc.valueFor(params::trackId(params::TrackParam::TempoMatch, trackIdx_)) > 0.5f;
     muteBtn_.setToggleState(muted, juce::dontSendNotification);
     soloBtn_.setToggleState(soloed, juce::dontSendNotification);
+    tempoBtn_.setToggleState(tempoMatched, juce::dontSendNotification);
 
     const auto& engine = processor_.engine();
     auto activeSample = engine.auditionSample(trackIdx_);
     if (activeSample == nullptr)
         activeSample = engine.sample(trackIdx_);
     sampleBtn_.setSample(activeSample, "Track " + juce::String(trackIdx_ + 1));
+    if (activeSample != nullptr && activeSample->isLoaded && activeSample->detectedBpm > 10.0) {
+        tempoBtn_.setTooltip("Tempo match loop to DAW BPM for track " + juce::String(trackIdx_ + 1)
+                             + " (detected " + juce::String(activeSample->detectedBpm, 1) + " BPM)");
+    }
 
     juce::String silenceNote;
     if (anySolo && !soloed)
@@ -345,11 +368,63 @@ void TrackRow::updateFromState(engine::Page shownPage, bool selected, bool anySo
     panKnob_.setAlpha(silenceNote.isEmpty() ? 1.0f : 0.4f);
 
     auto padNote = silenceNote;
-    if (midiCc.valueFor(params::trackId(params::TrackParam::Mode, trackIdx_)) > 0.5f) {
-        const int channel = juce::roundToInt(midiCc.valueFor(params::trackId(params::TrackParam::MidiChannel, trackIdx_)));
-        padNote = "\nMIDI Input mode: MIDI notes on channel " + juce::String(channel)
-            + " play this track. The steps are ignored." + silenceNote;
+    const bool isMidiInput = midiCc.valueFor(params::trackId(params::TrackParam::Mode, trackIdx_)) > 0.5f;
+    const bool isChannels = midiCc.valueFor(params::kMidiRouting) > 0.5f;
+    const int assignedOctave = engine::kTrackMidiOctaves[static_cast<size_t>(trackIdx_)];
+    const int channel = juce::roundToInt(midiCc.valueFor(params::trackId(params::TrackParam::MidiChannel, trackIdx_)));
+
+    juce::String nextBadge = "Seq";
+    bool nextBadgeActive = false;
+    juce::String rowTip = "Right-click the track number to copy, paste, clear or shift this row.";
+
+    if (isMidiInput && !isChannels) {
+        if (assignedOctave != engine::kNoMidiOctave) {
+            const int manualRootVal = juce::roundToInt(
+                midiCc.valueFor(params::trackId(params::TrackParam::RootNote, trackIdx_)));
+            int naturalPc = 0;
+            if (manualRootVal >= 0) {
+                naturalPc = ((manualRootVal % 12) + 12) % 12;
+            }
+            if (manualRootVal < 0 && activeSample != nullptr && activeSample->isLoaded && activeSample->tone.hasClearTone) {
+                naturalPc = ((activeSample->tone.midiNote % 12) + 12) % 12;
+            }
+            const juce::String naturalKey = juce::String(engine::midiNoteName(naturalPc + 12)).dropLastCharacters(1)
+                + juce::String(assignedOctave);
+            const juce::String topNote = assignedOctave == 8 ? "G8" : ("B" + juce::String(assignedOctave));
+            const juce::String rangeText = "C" + juce::String(assignedOctave) + "-" + topNote;
+            nextBadge = "Oct " + juce::String(assignedOctave);
+            nextBadgeActive = true;
+            padNote = "\nMIDI Input (Octaves): Octave " + juce::String(assignedOctave) + " (" + rangeText
+                + ") on any channel plays Track " + juce::String(trackIdx_ + 1)
+                + " (natural key " + naturalKey + " plays unaltered). Steps are ignored." + silenceNote;
+            rowTip = "Track " + juce::String(trackIdx_ + 1) + " listens to MIDI Octave "
+                + juce::String(assignedOctave) + " (" + rangeText + ", natural key " + naturalKey
+                + "). Right-click the track number for row menu.";
+        }
+        if (assignedOctave == engine::kNoMidiOctave) {
+            nextBadge = "---";
+            nextBadgeActive = false;
+            padNote = "\nMIDI Input (Octaves): Tracks 12-16 have no MIDI octave (MIDI covers 11 octaves). "
+                      "Switch MIDI INPUT to Channels to trigger this track by MIDI." + silenceNote;
+            rowTip = "Track " + juce::String(trackIdx_ + 1)
+                + " has no octave slot in Octaves mode. Switch MIDI INPUT to Channels for tracks 12-16.";
+        }
     }
+    if (isMidiInput && isChannels) {
+        nextBadge = "Ch " + juce::String(channel);
+        nextBadgeActive = true;
+        padNote = "\nMIDI Input (Channels): MIDI notes on channel " + juce::String(channel)
+            + " play this track. The steps are ignored." + silenceNote;
+        rowTip = "Track " + juce::String(trackIdx_ + 1) + " listens to MIDI channel " + juce::String(channel)
+            + ". Right-click the track number for row menu.";
+    }
+
+    if (nextBadge != midiBadgeText_ || nextBadgeActive != midiBadgeActive_) {
+        midiBadgeText_ = nextBadge;
+        midiBadgeActive_ = nextBadgeActive;
+        repaint(30, 0, 56, getHeight());
+    }
+    setTooltip(rowTip);
 
     for (int s = 0; s < engine::kStepsPerPage; ++s) {
         auto& pad = *pads_[static_cast<size_t>(s)];
@@ -377,7 +452,9 @@ void TrackRow::updateMeter() {
     float next = juce::jmax(0.0f, meterLevel_ * 0.82f);
     if (raw > meterLevel_)
         next = raw;
-    if (std::abs(next - meterLevel_) > 0.01f) {
+    if (next < 0.01f)
+        next = 0.0f;
+    if (std::abs(next - meterLevel_) > 0.001f) {
         meterLevel_ = next;
         repaint(0, 0, 10, getHeight());
     }
@@ -459,8 +536,20 @@ void TrackRow::paint(juce::Graphics& g) {
 
     g.setColour(isSelected_ ? palette_.accentPrimary : palette_.textDim);
     g.setFont(fonts_->mono(12.0f));
-    g.drawText(juce::String(trackIdx_ + 1).paddedLeft('0', 2), 9, 0, 24, getHeight(),
+    g.drawText(juce::String(trackIdx_ + 1).paddedLeft('0', 2), 8, 0, 20, getHeight(),
                juce::Justification::centred, false);
+
+    if (midiBadgeText_.isNotEmpty()) {
+        const auto badge = juce::Rectangle<float>(30.0f, (static_cast<float>(getHeight()) - 20.0f) * 0.5f, 44.0f, 20.0f);
+        const auto activeAccent = trackIdx_ % 4 < 2 ? palette_.accentPrimary : palette_.accentSecondary;
+        g.setColour(midiBadgeActive_ ? activeAccent.withAlpha(0.14f) : palette_.surfaceWell);
+        g.fillRoundedRectangle(badge, 4.0f);
+        g.setColour(midiBadgeActive_ ? activeAccent.withAlpha(0.55f) : palette_.borderSubtle);
+        g.drawRoundedRectangle(badge.reduced(0.5f), 4.0f, 1.0f);
+        g.setColour(midiBadgeActive_ ? activeAccent : palette_.textDim);
+        g.setFont(fonts_->mono(10.0f));
+        g.drawText(midiBadgeText_, badge.toNearestInt(), juce::Justification::centred, false);
+    }
 
     g.setColour(palette_.borderSubtle);
     g.drawHorizontalLine(getHeight() - 1, 0.0f, static_cast<float>(getWidth()));
@@ -521,7 +610,7 @@ void TrackRow::filesDropped(const juce::StringArray& files, int, int) {
 void TrackRow::resized() {
     auto area = getLocalBounds();
     auto lane = area.removeFromLeft(kTrackLaneWidth);
-    lane.removeFromLeft(35);
+    lane.removeFromLeft(78);
 
     const int btnH = juce::jlimit(24, 30, getHeight() - 10);
     const int cy = (getHeight() - btnH) / 2;
@@ -530,16 +619,17 @@ void TrackRow::resized() {
 
     muteBtn_.setBounds(lane.getX(), cy, 24, btnH);
     soloBtn_.setBounds(lane.getX() + 26, cy, 24, btnH);
-    levelKnob_.setBounds(lane.getX() + 54, ky, knobSize, knobSize);
-    panKnob_.setBounds(lane.getX() + 56 + knobSize, ky, knobSize, knobSize);
+    tempoBtn_.setBounds(lane.getX() + 52, cy, 24, btnH);
+    levelKnob_.setBounds(lane.getX() + 79, ky, knobSize, knobSize);
+    panKnob_.setBounds(lane.getX() + 81 + knobSize, ky, knobSize, knobSize);
 
-    const int prevX = lane.getX() + 60 + knobSize * 2;
+    const int prevX = lane.getX() + 84 + knobSize * 2;
     prevSampleBtn_.setBounds(prevX, cy, 24, btnH);
 
-    const int folderX = lane.getRight() - 32;
+    const int folderX = lane.getRight() - 30;
     folderBtn_.setBounds(folderX, cy, 26, btnH);
 
-    const int nextX = folderX - 28;
+    const int nextX = folderX - 26;
     nextSampleBtn_.setBounds(nextX, cy, 24, btnH);
 
     const int sampleX = prevX + 26;

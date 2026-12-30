@@ -206,6 +206,17 @@ void ChannelRack::paint(juce::Graphics& g) {
             g.drawText("following song", badge.toNearestInt(), juce::Justification::centred, false);
         }
 
+        const bool isChannels = processor_.midiCc().valueFor(params::kMidiRouting) > 0.5f;
+        const juce::String routingTag = isChannels ? "MIDI: Channels" : "MIDI: Octaves";
+        const auto routingBadge = juce::Rectangle<float>(static_cast<float>(kTrackLaneWidth - 114), 7.0f, 104.0f, 18.0f);
+        g.setColour(palette_.accentPrimary.withAlpha(0.13f));
+        g.fillRoundedRectangle(routingBadge, 4.0f);
+        g.setColour(palette_.accentPrimary.withAlpha(0.45f));
+        g.drawRoundedRectangle(routingBadge.reduced(0.5f), 4.0f, 1.0f);
+        g.setColour(palette_.accentPrimary);
+        g.setFont(fonts_->label(10.5f));
+        g.drawText(routingTag, routingBadge.toNearestInt(), juce::Justification::centred, false);
+
         const int padStartX = viewport_.getX() + kTrackLaneWidth;
         const int padTotalW = juce::jmax(16, grid_.getWidth() - kTrackLaneWidth - kPadGroupGap * 3 - 4);
         for (int s = 0; s < engine::kStepsPerPage; ++s) {

@@ -38,9 +38,11 @@ public:
     [[nodiscard]] engine::Page shownPage() const noexcept { return shownPage_; }
     [[nodiscard]] bool playheadLive() const noexcept { return playheadLive_; }
     [[nodiscard]] int trackCount() const noexcept { return trackCount_; }
+    [[nodiscard]] engine::MidiRouting midiRouting() const noexcept { return midiRouting_; }
     [[nodiscard]] bool isSongMode() const noexcept { return songMode_; }
 
     std::function<void()> onTrackCountChanged;
+    std::function<void()> onMidiRoutingChanged;
     std::function<void()> onShownPageChanged;
     std::function<void()> onSongModeChanged;
     std::function<void(juce::Component& target, engine::Page page)> onPatternMenu;
@@ -72,15 +74,17 @@ private:
     FruitKnob humanKnob_;
 
     SegmentedControl tracksSeg_;
+    SegmentedControl midiRoutingSeg_;
     FruitKnob masterKnob_;
     FruitKnob outputKnob_;
 
-    std::array<juce::Rectangle<int>, 5> groupLabelBounds_;
+    std::array<juce::Rectangle<int>, 6> groupLabelBounds_;
     std::array<int, 4> dividerXs_ {};
 
     engine::Page shownPage_ = engine::Page::A;
     bool playheadLive_ = true;
     int trackCount_ = 4;
+    engine::MidiRouting midiRouting_ = engine::MidiRouting::Octaves;
     bool songMode_ = false;
 };
 

@@ -42,12 +42,12 @@ private:
 
 } // namespace
 
-TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key, root and mode", "[processor][parameters]") {
+TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key, root, mode, midi routing, tempo match and tune mode", "[processor][parameters]") {
     ParameterTestProcessor processor;
     juce::AudioProcessorValueTreeState state(processor, nullptr, "Parameters", openfruit::params::createParameterLayout());
 
     const auto& params = processor.getParameters();
-    REQUIRE(params.size() == 326);
+    REQUIRE(params.size() == 359);
 
     const auto idAt = [&params](int index) {
         return dynamic_cast<juce::RangedAudioParameter*>(params[index])->getParameterID();
@@ -74,6 +74,13 @@ TEST_CASE("OpenFruit keeps v1 278 parameters in exact order and appends key, roo
     CHECK(idAt(309) == "track_root_15");
     CHECK(idAt(310) == "track_mode_0");
     CHECK(idAt(325) == "track_mode_15");
+    CHECK(idAt(326) == openfruit::params::kMidiRouting);
+    CHECK(idAt(327) == "track_tempo_match_0");
+    CHECK(idAt(342) == "track_tempo_match_15");
+    CHECK(idAt(343) == "track_tune_mode_0");
+    CHECK(idAt(358) == "track_tune_mode_15");
+    CHECK(state.getParameter(openfruit::params::kMidiRouting)->getCurrentValueAsText() == "Octaves");
+    CHECK(state.getParameter("track_tune_mode_0")->getCurrentValueAsText() == "Auto");
 
     juce::StringArray badVersions;
     std::ranges::for_each(params, [&badVersions](juce::AudioProcessorParameter* param) {

@@ -27,6 +27,19 @@ struct MipLevel {
     std::vector<std::vector<float>> channels;
 };
 
+// Time-varying pitch contour extracted at sample load for zero-latency pitch-lock tracking.
+struct PitchContour {
+    int hopSamples = 256;
+    int transientEndFrame = 0;
+    double baseFrequencyHz = 0.0;
+    float harmonicity = 0.0f;         // 0..1 fraction of body power aligned with k * baseFrequencyHz
+    float pitchDriftCents = 0.0f;     // RMS pitch drift (cents) across voiced body frames
+    bool isPolyphonic = false;        // True for chords or multi-note melodic loops (Auto uses Transpose)
+    std::vector<float> frameHz;
+    std::vector<float> frameClarity;
+    std::vector<int64_t> transientFrames; // Sorted onset positions for transient-locked loop stretching
+};
+
 // Immutable once published to the engine (shared as SamplePtr).
 struct SampleData {
     std::string name;
@@ -37,6 +50,8 @@ struct SampleData {
     std::vector<std::vector<float>> channels;
     std::vector<MipLevel> mips;
     ToneAnalysis tone;
+    PitchContour pitchContour;
+    double detectedBpm = 120.0;
     bool isLoaded = false;
 
     [[nodiscard]] int64_t numFrames() const noexcept {
@@ -66,9 +81,10 @@ inline constexpr double kBrowsedPeakCeiling = 0.4;
 float limitPeak(std::vector<std::vector<float>>& channels, double ceiling);
 
 // Finishes a decoded or synthesised buffer: analyses the tone (unless one is supplied),
-// builds the mip pyramid and marks it loaded. Implemented in Sample.cpp.
+// estimates loop BPM, builds the mip pyramid and marks it loaded. Implemented in Sample.cpp.
 [[nodiscard]] SamplePtr makeSample(std::string name, std::string sourceLabel, double sampleRate,
-                                   std::vector<std::vector<float>> channels, const ToneAnalysis* knownTone = nullptr);
+                                   std::vector<std::vector<float>> channels, const ToneAnalysis* knownTone = nullptr,
+                                   double embeddedBpm = 0.0);
 
 // Silent, unloaded stand-in for a session sample whose audio is missing. `label` is the saved
 // track label (a basename such as "hat.wav"); the result is named "Missing: hat" and has an

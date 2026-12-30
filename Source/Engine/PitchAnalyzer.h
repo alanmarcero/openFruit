@@ -18,6 +18,18 @@ struct NoteEstimate {
 // note; hasClearTone says whether the estimate is trustworthy.
 [[nodiscard]] ToneAnalysis analyzeTone(const float* mono, int64_t numFrames, double sampleRate);
 
+// Tracks frame-by-frame instantaneous pitch and onset transient bounds for pitch-lock playback.
+[[nodiscard]] PitchContour analyzePitchContour(const float* mono, int64_t numFrames,
+                                               double sampleRate, const ToneAnalysis& tone);
+
+// Estimates a loop's tempo in BPM: filename BPM tag first, then embedded WAV acid BPM, then
+// exact bar-aligned power-of-two beat duration disambiguated by onset-envelope periodicity.
+[[nodiscard]] double estimateLoopBpm(const std::string& nameOrPath,
+                                     const float* mono,
+                                     int64_t numFrames,
+                                     double sampleRate,
+                                     double embeddedBpm = 0.0);
+
 [[nodiscard]] NoteEstimate frequencyToNote(double frequencyHz);
 [[nodiscard]] std::string midiNoteName(int midiNote); // 60 -> "C4", 61 -> "C#4"
 

@@ -564,3 +564,199 @@ TEST_CASE("Voice follows track level, pan and tune changes while it sounds", "[V
         REQUIRE(std::abs(crossings(12) - 2 * natural) <= 3);
     }
 }
+
+TEST_CASE("Voice Auto-Tune locks drifting pitch contour to exact target Hz without changing duration", "[Voice][autotune]") {
+    constexpr double sr = 48000.0;
+    constexpr int frames = 24000; // 0.5 s
+
+    // Drifting sine wave sweeping from 420 Hz up to 460 Hz over 0.5 s.
+    auto drifting = std::make_shared<SampleData>();
+    drifting->sampleRate = sr;
+    drifting->channels = { std::vector<float>(frames, 0.0f) };
+    double phase = 0.0;
+    for (int i = 0; i < frames; ++i) {
+        const double frac = static_cast<double>(i) / static_cast<double>(frames);
+        const double instHz = 420.0 + 40.0 * frac;
+        phase += kTwoPi * instHz / sr;
+        drifting->channels[0][static_cast<size_t>(i)] = static_cast<float>(0.8 * std::sin(phase));
+    }
+    buildMipPyramid(*drifting);
+    drifting->pitchContour.hopSamples = 256;
+    const int hops = (frames + 255) / 256;
+    drifting->pitchContour.frameHz.resize(static_cast<size_t>(hops));
+    drifting->pitchContour.frameClarity.assign(static_cast<size_t>(hops), 0.98f);
+    drifting->pitchContour.baseFrequencyHz = 440.0;
+    for (int h = 0; h < hops; ++h) {
+        const double frac = static_cast<double>(h * 256) / static_cast<double>(frames);
+        drifting->pitchContour.frameHz[static_cast<size_t>(h)] = static_cast<float>(420.0 + 40.0 * frac);
+    }
+    drifting->isLoaded = true;
+
+    VoiceSettings settings;
+    settings.autoTune.enabled = true;
+    settings.autoTune.hasClearTone = true;
+    settings.autoTune.useContour = true;
+    settings.autoTune.harmonicFocus = true;
+    settings.autoTune.harmonicFocusStrength = 0.5f;
+    settings.autoTune.targetHz = 392.0; // Lock entire drifting contour onto exact G4 (392 Hz)
+    settings.autoTune.baseSourceHz = 440.0;
+
+    Voice voice;
+    voice.start(drifting.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+    std::vector<float> left(frames + 512, 0.0f);
+    std::vector<float> right(frames + 512, 0.0f);
+    voice.renderNextBlock(left.data(), right.data(), frames + 512);
+
+    // Both early section (source ~426 Hz) and late section (source ~454 Hz) lock onto 392 Hz.
+    CHECK(measureSineBinMagnitude(left.data(), 2048, 4096, 392.0, sr) > 0.50);
+    CHECK(measureSineBinMagnitude(left.data(), 16384, 4096, 392.0, sr) > 0.50);
+    CHECK(measureSineBinMagnitude(left.data(), 16384, 4096, 454.0, sr) < 0.08);
+    CHECK_FALSE(voice.isPlaying());
+}
+
+TEST_CASE("Voice engages Tempo Match clicklessly mid-playback on an unaltered loop", "[Voice][tempo]") {
+    constexpr double sr = 48000.0;
+    constexpr int frames = 48000; // 1.0 s loop
+    const auto loop = makeSineSample(sr, frames, 220.0, 0.6f);
+
+    Voice voice;
+    voice.start(loop.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f);
+
+    std::vector<float> part1L(4096, 0.0f);
+    std::vector<float> part1R(4096, 0.0f);
+    voice.renderNextBlock(part1L.data(), part1R.data(), 4096);
+
+    // Turn on 1.5x Tempo Match mid-playback; transition must stay smooth and finish early (~33300 remaining -> ~29300 frames).
+    voice.updateLiveSettings(1.0f, -1.0f, 0.0f, 0, 1.5);
+    std::vector<float> part2L(36000, 0.0f);
+    std::vector<float> part2R(36000, 0.0f);
+    voice.renderNextBlock(part2L.data(), part2R.data(), 36000);
+
+    CHECK(std::abs(part2L[0] - part1L.back()) < 0.08f);
+    CHECK(measureSineBinMagnitude(part2L.data(), 4096, 4096, 220.0, sr) > 0.40);
+    CHECK_FALSE(voice.isPlaying());
+}
+
+TEST_CASE("Voice WSOLA preserves stereo right-only channels, reverse playback, and rolls off high-frequency comb", "[Voice][autotune][tempo]") {
+    constexpr double sr = 48000.0;
+
+    // 1. Stereo hard-right-panned loop stretched 1.25x preserves right channel with zero left bleed.
+    {
+        constexpr int frames = 24000;
+        auto stereoLoop = std::make_shared<SampleData>();
+        stereoLoop->sampleRate = sr;
+        stereoLoop->channels = {
+            std::vector<float>(frames, 0.0f),
+            std::vector<float>(frames, 0.0f)
+        };
+        for (int i = 0; i < frames; ++i) {
+            stereoLoop->channels[1][static_cast<size_t>(i)] =
+                static_cast<float>(0.7 * std::sin(kTwoPi * 330.0 * static_cast<double>(i) / sr));
+        }
+        buildMipPyramid(*stereoLoop);
+        stereoLoop->isLoaded = true;
+
+        VoiceSettings settings;
+        settings.autoTune.enabled = true;
+        settings.autoTune.hasClearTone = false;
+        settings.autoTune.transientLock = true;
+        settings.autoTune.manualRatio = 1.0;
+        settings.autoTune.timeStretchRatio = 1.25;
+
+        Voice voice;
+        voice.start(stereoLoop.get(), 1.0f, 0, 0, sr, 1.0f, 0.0f, settings);
+        std::vector<float> left(16384, 0.0f);
+        std::vector<float> right(16384, 0.0f);
+        voice.renderNextBlock(left.data(), right.data(), 16384);
+
+        const float leftPeak = std::transform_reduce(
+            left.begin(), left.end(), 0.0f,
+            [](float a, float b) { return std::max(a, b); },
+            [](float s) { return std::abs(s); });
+        CHECK(leftPeak < 1.0e-5f);
+        CHECK(measureSineBinMagnitude(right.data(), 2048, 4096, 330.0, sr) > 0.30);
+    }
+
+    // 2. Reversed playback with time-preserving pitch shift stays finite and accurate.
+    {
+        const auto tone = makeSineSample(sr, 24000, 220.0, 0.6f);
+        VoiceSettings settings;
+        settings.reverse = true;
+        settings.autoTune.enabled = true;
+        settings.autoTune.hasClearTone = true;
+        settings.autoTune.baseSourceHz = 220.0;
+        settings.autoTune.targetHz = 329.6276; // +7 st
+        settings.autoTune.harmonicFocus = true;
+        settings.autoTune.harmonicFocusStrength = 0.25f;
+
+        Voice voice;
+        voice.start(tone.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+        std::vector<float> left(16384, 0.0f);
+        std::vector<float> right(16384, 0.0f);
+        voice.renderNextBlock(left.data(), right.data(), 16384);
+        CHECK(std::ranges::all_of(left, [](float s) { return std::isfinite(s); }));
+        CHECK(measureSineBinMagnitude(left.data(), 2048, 4096, 329.6276, sr) > 0.35);
+    }
+
+    // 3. High-frequency hat (>2000 Hz) rolls off harmonic comb completely so it never screeches.
+    {
+        constexpr int frames = 12000;
+        auto hat = makeSineSample(sr, frames, 2730.0, 0.5f);
+        VoiceSettings settings;
+        settings.autoTune.enabled = true;
+        settings.autoTune.hasClearTone = true;
+        settings.autoTune.baseSourceHz = 2730.0;
+        settings.autoTune.targetHz = 2730.0;
+        settings.autoTune.harmonicFocus = true;
+        settings.autoTune.harmonicFocusStrength = 1.0f;
+
+        Voice voice;
+        voice.start(hat.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+        std::vector<float> left(frames, 0.0f);
+        std::vector<float> right(frames, 0.0f);
+        voice.renderNextBlock(left.data(), right.data(), frames);
+        CHECK(std::ranges::all_of(left, [](float s) { return std::isfinite(s); }));
+        // Matches unaltered sine magnitude closely without comb build-up or attenuation.
+        CHECK(measureSineBinMagnitude(left.data(), 2048, 4096, 2730.0, sr) > 0.45);
+    }
+
+    // 4. Slowed drum loop (140 -> 100 BPM) avoids double-hit flamming via the transient barrier.
+    {
+        constexpr int frames = 48000;
+        auto drumLoop = std::make_shared<SampleData>();
+        drumLoop->sampleRate = sr;
+        drumLoop->channels = { std::vector<float>(frames, 0.0f) };
+        const std::array<int64_t, 2> hitPositions { 0, 20571 };
+        for (const int64_t pos : hitPositions) {
+            for (int i = 0; i < 600 && pos + i < frames; ++i) {
+                const double env = std::exp(-static_cast<double>(i) / 140.0);
+                drumLoop->channels[0][static_cast<size_t>(pos + i)] =
+                    static_cast<float>(0.95 * env * std::sin(kTwoPi * 180.0 * static_cast<double>(i) / sr));
+            }
+        }
+        buildMipPyramid(*drumLoop);
+        drumLoop->pitchContour.transientEndFrame = 240;
+        drumLoop->pitchContour.transientFrames.assign(hitPositions.begin(), hitPositions.end());
+        drumLoop->isLoaded = true;
+
+        VoiceSettings settings;
+        settings.autoTune.enabled = true;
+        settings.autoTune.hasClearTone = false;
+        settings.autoTune.transientLock = true;
+        settings.autoTune.manualRatio = 1.0;
+        settings.autoTune.timeStretchRatio = 100.0 / 140.0;
+
+        Voice voice;
+        voice.start(drumLoop.get(), 1.0f, 0, 0, sr, 1.0f, -1.0f, settings);
+        std::vector<float> left(48000, 0.0f);
+        std::vector<float> right(48000, 0.0f);
+        voice.renderNextBlock(left.data(), right.data(), 48000);
+
+        // First hit occurs near t=0; 15..55 ms later (samples 720..2640) must remain quiet without a flam echo.
+        float flamWindowPeak = 0.0f;
+        for (int i = 720; i < 2640; ++i) {
+            flamWindowPeak = std::max(flamWindowPeak, std::abs(left[static_cast<size_t>(i)]));
+        }
+        CHECK(flamWindowPeak < 0.25f);
+    }
+}

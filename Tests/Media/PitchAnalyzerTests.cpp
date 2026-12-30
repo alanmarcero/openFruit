@@ -4,6 +4,7 @@
 #include "PitchAnalyzer.h"
 #include "Sample.h"
 
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -333,4 +334,104 @@ TEST_CASE("makeSample respects supplied tone, builds mips, and rejects empty aud
     const auto analyzed = makeSample("kick", "kick.wav", 44100.0, { sine });
     REQUIRE(analyzed != nullptr);
     REQUIRE(analyzed->tone.noteName == "A4");
+    REQUIRE_FALSE(analyzed->pitchContour.frameHz.empty());
+}
+
+TEST_CASE("estimateLoopBpm parses filename tags, embedded BPM, and bar-aligned durations", "[PitchAnalyzer][tempo]") {
+    constexpr double sr = 44100.0;
+
+    CHECK_THAT(estimateLoopBpm("house_top_128bpm.wav", nullptr, 88200, sr), Catch::Matchers::WithinAbs(128.0, 0.01));
+    CHECK_THAT(estimateLoopBpm("BPM_94.5_break.wav", nullptr, 88200, sr), Catch::Matchers::WithinAbs(94.5, 0.01));
+    CHECK_THAT(estimateLoopBpm("kick_808.wav", nullptr, 88200, sr), Catch::Matchers::WithinAbs(120.0, 0.01));
+    CHECK_THAT(estimateLoopBpm("unnamed_loop.wav", nullptr, 88200, sr, 134.0), Catch::Matchers::WithinAbs(134.0, 0.01));
+
+    // Exact 2-bar loop at 128 BPM -> 3.75 s -> 165375 frames at 44.1 kHz.
+    const int64_t frames128 = static_cast<int64_t>(std::round(3.75 * sr));
+    CHECK_THAT(estimateLoopBpm("perc_loop.wav", nullptr, frames128, sr), Catch::Matchers::WithinAbs(128.0, 0.05));
+
+    // Exact 1-bar loop at 140 BPM -> 1.714285 s -> 75600 frames at 44.1 kHz.
+    const int64_t frames140 = static_cast<int64_t>(std::round((4.0 * 60.0 / 140.0) * sr));
+    CHECK_THAT(estimateLoopBpm("synth_loop.wav", nullptr, frames140, sr), Catch::Matchers::WithinAbs(140.0, 0.05));
+}
+
+TEST_CASE("analyzePitchContour measures harmonicity, detects chords and multi-note melodies, and maps loop transients", "[PitchAnalyzer][contour]") {
+    constexpr double sr = 44100.0;
+
+    // 1. Clean single-note G3 sine: high harmonicity, near-zero drift, monophonic.
+    {
+        const auto pure = makeSine(196.0, sr, 22050);
+        const auto sample = makeSample("pure_g", "pure_g.wav", sr, { pure });
+        REQUIRE(sample != nullptr);
+        CHECK(sample->tone.hasClearTone);
+        CHECK(sample->pitchContour.harmonicity > 0.85f);
+        CHECK(sample->pitchContour.pitchDriftCents < 5.0f);
+        CHECK_FALSE(sample->pitchContour.isPolyphonic);
+    }
+
+    // 2. Simultaneous chord (A3 + C4 + E4): detected as polyphonic so Auto uses Transpose.
+    {
+        constexpr int frames = 22050;
+        std::vector<float> chord(frames, 0.0f);
+        for (int i = 0; i < frames; ++i) {
+            const double t = static_cast<double>(i) / sr;
+            chord[static_cast<size_t>(i)] = static_cast<float>(
+                0.35 * std::sin(kTwoPi * 220.0 * t)
+                + 0.30 * std::sin(kTwoPi * 261.6256 * t)
+                + 0.28 * std::sin(kTwoPi * 329.6276 * t));
+        }
+        const auto sample = makeSample("amin_chord", "amin_chord.wav", sr, { chord });
+        REQUIRE(sample != nullptr);
+        CHECK(sample->pitchContour.isPolyphonic);
+    }
+
+    // 3. Multi-note G -> A -> E melody loop: detected as polyphonic so Auto uses Transpose.
+    {
+        constexpr int segFrames = 14700; // 0.333 s per note
+        std::vector<float> melody(segFrames * 3, 0.0f);
+        const std::array<double, 3> notes { 392.0, 440.0, 329.6276 }; // G4, A4, E4
+        for (size_t seg = 0; seg < 3; ++seg) {
+            for (int i = 0; i < segFrames; ++i) {
+                const double t = static_cast<double>(i) / sr;
+                melody[seg * segFrames + static_cast<size_t>(i)] =
+                    static_cast<float>(0.6 * std::sin(kTwoPi * notes[seg] * t));
+            }
+        }
+        const auto sample = makeSample("melody_120bpm", "melody_120bpm.wav", sr, { melody });
+        REQUIRE(sample != nullptr);
+        CHECK(sample->pitchContour.isPolyphonic);
+    }
+
+    // 4. Drum loop with 4 sharp hits: transientFrames captures internal hits.
+    {
+        constexpr int frames = 44100 * 2; // 2.0 s at 120 BPM (4 beats)
+        std::vector<float> drums(frames, 0.0f);
+        for (int beat = 0; beat < 4; ++beat) {
+            const int start = beat * 22050;
+            for (int i = 0; i < 4000 && start + i < frames; ++i) {
+                const double env = std::exp(-static_cast<double>(i) / 600.0);
+                drums[static_cast<size_t>(start + i)] = static_cast<float>(
+                    0.9 * env * std::sin(kTwoPi * 90.0 * static_cast<double>(i) / sr));
+            }
+        }
+        const auto sample = makeSample("drum_loop", "drum_loop.wav", sr, { drums });
+        REQUIRE(sample != nullptr);
+        CHECK(sample->pitchContour.transientFrames.size() >= 3);
+    }
+
+    // 5. 128 BPM drum loop exported with a 0.45 s reverb tail recovers ~128 BPM via onset periodicity.
+    {
+        const double beatSec = 60.0 / 128.0;
+        const int loopFrames = static_cast<int>(std::round((4.0 * beatSec + 0.45) * sr));
+        std::vector<float> tailedLoop(static_cast<size_t>(loopFrames), 0.0f);
+        for (int beat = 0; beat < 4; ++beat) {
+            const int start = static_cast<int>(std::round(static_cast<double>(beat) * beatSec * sr));
+            for (int i = 0; i < 3000 && start + i < loopFrames; ++i) {
+                const double env = std::exp(-static_cast<double>(i) / 450.0);
+                tailedLoop[static_cast<size_t>(start + i)] += static_cast<float>(
+                    0.9 * env * std::sin(kTwoPi * 100.0 * static_cast<double>(i) / sr));
+            }
+        }
+        const double detected = estimateLoopBpm("reverb_loop.wav", tailedLoop.data(), loopFrames, sr);
+        CHECK_THAT(detected, Catch::Matchers::WithinAbs(128.0, 2.0));
+    }
 }

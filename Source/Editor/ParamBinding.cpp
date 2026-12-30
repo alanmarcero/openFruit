@@ -10,6 +10,8 @@ namespace openfruit::editor {
 namespace {
 
 constexpr int kLockMenuId = 100;
+constexpr int kLearnMenuId = 101;
+constexpr int kUnlearnMenuId = 102;
 constexpr int kCcMenuBaseId = 10000;
 constexpr int kValueListBaseId = 20000;
 constexpr int kResetDefaultId = 30001;
@@ -74,6 +76,12 @@ void addThreeItemParamMenu(juce::PopupMenu& menu, OpenFruitAudioProcessor& proce
     auto& midiCc = processor.midiCc();
     midiCc.addLockMenuItem(menu, paramId, kLockMenuId);
 
+    const bool learning = midiCc.isLearning(paramId);
+    const int assigned = midiCc.assignment(paramId);
+    menu.addItem(kLearnMenuId, learning ? "Cancel MIDI Learn" : "MIDI Learn", true, learning);
+    if (assigned >= 0)
+        menu.addItem(kUnlearnMenuId, "MIDI Unlearn (CC " + juce::String(assigned) + ")");
+
     juce::PopupMenu ccSub;
     midiCc.addMenuItems(ccSub, paramId, kCcMenuBaseId);
     menu.addSubMenu("MIDI CC", ccSub);
@@ -94,7 +102,19 @@ void handleParamMenuResult(juce::Component& target, OpenFruitAudioProcessor& pro
     auto& midiCc = processor.midiCc();
     if (midiCc.applyLockMenuItem(paramId, result, kLockMenuId))
         return;
-    if (midiCc.applyMenuItem(paramId, result, kCcMenuBaseId))
+    if (result == kLearnMenuId) {
+        if (midiCc.isLearning(paramId)) { midiCc.cancelLearn(); return; }
+        midiCc.startLearn(paramId, &target);
+        return;
+    }
+    if (result == kUnlearnMenuId) {
+        if (midiCc.assignment(paramId) != -1) {
+            midiCc.assignCc(paramId, -1);
+            processor.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+        }
+        return;
+    }
+    if (midiCc.applyMenuItem(paramId, result, kCcMenuBaseId, &target))
         return;
     if (midiCc.applyValueMenuItem(paramId, result, valueItems, kValueListBaseId))
         return;

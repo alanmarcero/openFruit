@@ -103,6 +103,23 @@ void Voice::start(const SampleData* sample,
         }
     }
 
+    timeStretchRatio_ = 1.0;
+    baseAutoTune_ = settings.autoTune;
+    if (settings.autoTune.enabled) {
+        const double rawStretch = settings.autoTune.timeStretchRatio;
+        timeStretchRatio_ = (std::isfinite(rawStretch) && rawStretch > 0.0) ? std::clamp(rawStretch, 0.25, 4.0) : 1.0;
+        const double initialLiveScale = std::pow(
+            2.0, (static_cast<double>(trackBaseTune) + fineSemitones) / 12.0);
+        autoTuner_.reset(sample_, sampleStart_, sampleEnd_, direction_, rateRatio_,
+                         hostSampleRate_, clampedSubSample, settings.autoTune,
+                         initialLiveScale, trimStartFadeSamples_, trimEndFadeSamples_);
+        readPosition_ = autoTuner_.timePosition();
+        mipDecimation_ = autoTuner_.activeMipDecimation();
+    }
+    if (!settings.autoTune.enabled) {
+        autoTuner_.reset(nullptr, 0, 0, 1, 1.0, hostSampleRate_, 0.0, {}, 1.0, 0, 0);
+    }
+
     chokeGroup_ = std::clamp(settings.chokeGroup, 0, kMaxChokeGroup);
     midiNote_ = settings.midiNote;
 
@@ -149,7 +166,8 @@ void Voice::updateSpeed() noexcept {
     speedRatio_ = std::pow(2.0, totalSemitones / 12.0) * rateRatio_;
 }
 
-void Voice::updateLiveSettings(float volume, float pan, float driveAmount, int trackTune) noexcept {
+void Voice::updateLiveSettings(float volume, float pan, float driveAmount, int trackTune,
+                               double timeStretchRatio) noexcept {
     if (!isPlaying_) {
         return;
     }
@@ -160,6 +178,28 @@ void Voice::updateLiveSettings(float volume, float pan, float driveAmount, int t
     if (trackTune != trackTune_) {
         trackTune_ = trackTune;
         updateSpeed();
+    }
+    if (std::isfinite(timeStretchRatio) && timeStretchRatio > 0.0) {
+        timeStretchRatio_ = std::clamp(timeStretchRatio, 0.25, 4.0);
+        // If Tempo Match is toggled on while an unaltered loop is already playing, engage the
+        // time-stretcher clicklessly at the current readPosition_ (grainPhase_ = 0.5 -> w0 = 1).
+        if (!autoTuner_.isActive() && std::abs(timeStretchRatio_ - 1.0) > 1.0e-4 && sample_ != nullptr) {
+            AutoTuneConfig liveCfg = baseAutoTune_;
+            liveCfg.enabled = true;
+            liveCfg.hasClearTone = false;
+            liveCfg.useContour = false;
+            liveCfg.harmonicFocus = false;
+            liveCfg.harmonicFocusStrength = 0.0f;
+            liveCfg.transientLock = true;
+            liveCfg.manualRatio = std::pow(2.0, static_cast<double>(semitoneOffset_) / 12.0);
+            liveCfg.timeStretchRatio = timeStretchRatio_;
+            const double liveScale = std::pow(
+                2.0, (static_cast<double>(trackTune_) + fineSemitones_) / 12.0) * pitchBendRatio_;
+            autoTuner_.reset(sample_, sampleStart_, sampleEnd_, direction_, rateRatio_,
+                             hostSampleRate_, 0.0, liveCfg, liveScale,
+                             trimStartFadeSamples_, trimEndFadeSamples_, readPosition_);
+            mipDecimation_ = autoTuner_.activeMipDecimation();
+        }
     }
 }
 
@@ -270,8 +310,8 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
         gainRight_ = targetRight_;
     }
 
-    // Direct unity-pitch WAV playback fast path when filters, drive, fades, and envelope ramps are inactive.
-    if (direction_ > 0 && chokeFadeFrames_ == 0 && gainSettled
+    // Direct unity-pitch WAV playback fast path when pitch-lock, filters, drive, fades, and envelope ramps are inactive.
+    if (!autoTuner_.isActive() && direction_ > 0 && chokeFadeFrames_ == 0 && gainSettled
         && trimStartFadeSamples_ == 0 && trimEndFadeSamples_ == 0
         && filter_.isBypassed() && !drive_.isActive() && envelope_.isConstantSustain()
         && std::abs(mipSpeedRatio - 1.0) <= 1.0e-7) {
@@ -307,8 +347,13 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
     }
 
     int frame = 0;
-    const double signedStep = effectiveSpeed * static_cast<double>(direction_);
+    const bool useAutoTune = autoTuner_.isActive();
+    const double signedStep = (useAutoTune ? (rateRatio_ * timeStretchRatio_) : effectiveSpeed)
+        * static_cast<double>(direction_);
     const double mipStep = signedStep * invDecim;
+    const double autoTuneLiveScale = useAutoTune
+        ? std::pow(2.0, (static_cast<double>(trackTune_) + fineSemitones_) / 12.0) * pitchBendRatio_
+        : 1.0;
     std::array<float, SvfFilter::kSubBlockSize> subL {};
     std::array<float, SvfFilter::kSubBlockSize> subR {};
 
@@ -321,20 +366,31 @@ void Voice::renderNextBlock(float* leftOut, float* rightOut, int numFrames) noex
         }
 
         int subCount = std::min(numFrames - frame, SvfFilter::kSubBlockSize);
-        if (direction_ > 0) {
-            const double remSamples = static_cast<double>(sampleEnd_) - readPosition_;
-            const int maxValid = static_cast<int>(std::ceil(remSamples / effectiveSpeed));
-            subCount = std::clamp(std::min(subCount, maxValid), 1, SvfFilter::kSubBlockSize);
+        if (useAutoTune) {
+            subCount = autoTuner_.renderSubBlock(subL.data(), subR.data(), subCount,
+                                                 autoTuneLiveScale, timeStretchRatio_);
+            mipDecimation_ = autoTuner_.activeMipDecimation();
+            if (subCount <= 0) {
+                stopPrimaryVoice();
+                break;
+            }
         }
-        if (direction_ < 0) {
-            const double remSamples = readPosition_ - static_cast<double>(sampleStart_);
-            const int maxValid = static_cast<int>(std::floor(remSamples / effectiveSpeed)) + 1;
-            subCount = std::clamp(std::min(subCount, maxValid), 1, SvfFilter::kSubBlockSize);
-        }
+        if (!useAutoTune) {
+            if (direction_ > 0) {
+                const double remSamples = static_cast<double>(sampleEnd_) - readPosition_;
+                const int maxValid = static_cast<int>(std::ceil(remSamples / effectiveSpeed));
+                subCount = std::clamp(std::min(subCount, maxValid), 1, SvfFilter::kSubBlockSize);
+            }
+            if (direction_ < 0) {
+                const double remSamples = readPosition_ - static_cast<double>(sampleStart_);
+                const int maxValid = static_cast<int>(std::floor(remSamples / effectiveSpeed)) + 1;
+                subCount = std::clamp(std::min(subCount, maxValid), 1, SvfFilter::kSubBlockSize);
+            }
 
-        sampleSincBatch(leftBuf, rightBuf, totalLength, readPosition_ * invDecim, mipStep, subCount,
-                        cutoffScale, mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade,
-                        subL.data(), subR.data());
+            sampleSincBatch(leftBuf, rightBuf, totalLength, readPosition_ * invDecim, mipStep, subCount,
+                            cutoffScale, mipRegionStart, mipRegionEnd, mipStartFade, mipEndFade,
+                            subL.data(), subR.data());
+        }
         const auto filterCoeffs = filter_.advanceSubBlock();
 
         for (int s = 0; s < subCount; ++s, ++frame) {

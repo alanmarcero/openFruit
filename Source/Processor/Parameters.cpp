@@ -25,12 +25,13 @@ juce::AudioParameterFloatAttributes percentAttributes(float scale, bool showPlus
 } // namespace
 
 juce::String trackId(TrackParam param, int track) {
-    static constexpr std::array<const char*, 19> kPrefixes {
+    static constexpr std::array<const char*, 21> kPrefixes {
         "track_midi_ch_", "track_vol_",     "track_pan_",    "track_tune_",
         "track_timing_",  "track_nudge_",   "track_groove_", "track_mute_",
         "track_solo_",    "track_filter_",  "track_hpf_",    "track_drive_",
         "track_attack_",  "track_decay_",   "track_sustain_","track_release_",
-        "track_key_",     "track_root_",    "track_mode_"
+        "track_key_",     "track_root_",    "track_mode_",   "track_tempo_match_",
+        "track_tune_mode_"
     };
     const auto index = static_cast<size_t>(param);
     jassert(index < kPrefixes.size());
@@ -48,7 +49,7 @@ juce::String sectionId(SectionParam param, int section) {
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
-    params.reserve(326);
+    params.reserve(359);
 
     const auto decibels = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int) -> juce::String {
@@ -270,6 +271,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID(trackId(TrackParam::Mode, i), 1), "Track " + juce::String(i + 1) + " Mode",
             modeChoices, 1));
+    }
+
+    const juce::StringArray midiRoutingChoices { "Octaves", "Channels" };
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID(kMidiRouting, 1), "MIDI Routing", midiRoutingChoices, 0));
+
+    for (int i = 0; i < engine::kMaxTracks; ++i) {
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID(trackId(TrackParam::TempoMatch, i), 1),
+            "Track " + juce::String(i + 1) + " Tempo Match", false));
+    }
+
+    const juce::StringArray tuneModeChoices { "Auto", "Pitch Lock", "Transpose" };
+    for (int i = 0; i < engine::kMaxTracks; ++i) {
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID(trackId(TrackParam::TuneMode, i), 1),
+            "Track " + juce::String(i + 1) + " Tune Mode", tuneModeChoices, 0));
     }
 
     return { params.begin(), params.end() };

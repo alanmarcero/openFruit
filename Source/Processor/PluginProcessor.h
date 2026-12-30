@@ -168,6 +168,8 @@ private:
         RawParameter targetKey = nullptr;
         RawParameter rootNote = nullptr;
         RawParameter mode = nullptr;
+        RawParameter tempoMatch = nullptr;
+        RawParameter tuneMode = nullptr;
     };
     struct SectionParameters {
         RawParameter page = nullptr;
@@ -185,6 +187,7 @@ private:
     RawParameter accentEvery_ = nullptr;
     RawParameter humanize_ = nullptr;
     RawParameter songMode_ = nullptr;
+    RawParameter midiRouting_ = nullptr;
 
     openfruit::suite::AbCompare ab_;
     std::array<openfruit::suite::UndoHistory, 2> undo_;

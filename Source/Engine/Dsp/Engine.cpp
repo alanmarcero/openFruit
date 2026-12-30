@@ -36,6 +36,8 @@ struct AtomicTrackSettings {
     std::atomic<int> targetKey { -1 };
     std::atomic<int> rootNote { -1 };
     std::atomic<int> mode { static_cast<int>(TrackMode::MidiInput) };
+    std::atomic<bool> tempoMatch { false };
+    std::atomic<int> tuneMode { static_cast<int>(TuneMode::Auto) };
 
     TrackSettings load() const noexcept {
         TrackSettings out;
@@ -58,35 +60,214 @@ struct AtomicTrackSettings {
         out.targetKey = targetKey.load(std::memory_order_relaxed);
         out.rootNote = rootNote.load(std::memory_order_relaxed);
         out.mode = static_cast<TrackMode>(mode.load(std::memory_order_relaxed));
+        out.tempoMatch = tempoMatch.load(std::memory_order_relaxed);
+        out.tuneMode = static_cast<TuneMode>(tuneMode.load(std::memory_order_relaxed));
         return out;
     }
 };
 
-// The key on which an Auto-root sample plays at its natural pitch is in octave 3 (C3 = 48, the same
-// note names the sample browser shows).
-constexpr int kNaturalRootC3 = 48;
-
-struct RootPitch {
-    bool hasRoot = false;
-    int midiNote = kNaturalRootC3;
-    float detuneCancelCents = 0.0f;
-};
-
-// Uses the per-track root override when set. On Auto, a clear detected tone keeps its note name but
-// moves into octave 3, so a sample never needs a high or low key to sound natural; an unclear tone
-// plays naturally on C3 and is never shifted by Key tuning.
-RootPitch sampleRootPitch(const SampleData& sample, const TrackSettings& cfg) noexcept {
-    if (cfg.rootNote >= 0) {
-        return { true, std::clamp(cfg.rootNote, 0, 127), 0.0f };
+// Builds the voice pitch-lock, polyphonic Transpose, and Tempo Match configuration for MIDI notes
+// (Octaves or Channels), Key-tuned hits, tempo-matched loops, and pitched tracks/steps.
+// Returns enabled=false for bit-for-bit unaltered playback when already in tune at natural pitch.
+dsp::AutoTuneConfig resolveAutoTune(const SampleData& sample,
+                                    const TrackSettings& cfg,
+                                    int targetKeyPitchClass,
+                                    int midiNoteInOctave,
+                                    int midiNoteForChannels,
+                                    int extraSemitones,
+                                    bool pitchModified,
+                                    double hostBpm) noexcept {
+    dsp::AutoTuneConfig out {};
+    if (cfg.tempoMatch && std::isfinite(sample.detectedBpm) && sample.detectedBpm > 10.0
+        && std::isfinite(hostBpm) && hostBpm > 10.0) {
+        out.timeStretchRatio = std::clamp(hostBpm / sample.detectedBpm, 0.25, 4.0);
     }
-    if (!sample.tone.hasClearTone) {
-        return {};
+    const bool tempoStretching = std::abs(out.timeStretchRatio - 1.0) > 1.0e-4;
+    const bool livePitchActive = pitchModified || (cfg.tune != 0);
+
+    const bool manualRoot = cfg.rootNote >= 0;
+    const bool detectedClear = !manualRoot && sample.tone.hasClearTone;
+    const bool clearTone = manualRoot || detectedClear;
+
+    double srcHz = 0.0;
+    double srcExactMidi = static_cast<double>(kMidiC3);
+    int anchorPc = 0; // Default natural anchor for atonal/percussive samples is C.
+    if (manualRoot) {
+        const int clampedRoot = std::clamp(cfg.rootNote, 0, 127);
+        srcExactMidi = static_cast<double>(clampedRoot);
+        srcHz = 440.0 * std::pow(2.0, (srcExactMidi - 69.0) / 12.0);
+        anchorPc = ((clampedRoot % 12) + 12) % 12;
     }
-    const float detuneCancel = std::isfinite(sample.tone.fineDetuneCents)
-        ? -std::clamp(sample.tone.fineDetuneCents, -50.0f, 50.0f)
-        : 0.0f;
-    const int pitchClass = ((sample.tone.midiNote % 12) + 12) % 12;
-    return { true, kNaturalRootC3 + pitchClass, detuneCancel };
+    if (detectedClear) {
+        const int clampedMidi = std::clamp(sample.tone.midiNote, 0, 127);
+        const double detuneSt = std::isfinite(sample.tone.fineDetuneCents)
+            ? std::clamp(static_cast<double>(sample.tone.fineDetuneCents), -50.0, 50.0) * 0.01
+            : 0.0;
+        srcExactMidi = static_cast<double>(clampedMidi) + detuneSt;
+        srcHz = 440.0 * std::pow(2.0, (srcExactMidi - 69.0) / 12.0);
+        anchorPc = ((clampedMidi % 12) + 12) % 12;
+    }
+
+    // Auto picks monophonic Pitch Lock for single-note tonal samples and polyphonic Transpose for
+    // chords, multi-note melodic loops, and atonal/percussive samples.
+    const bool useLockMode = (cfg.tuneMode == TuneMode::Lock)
+        || (cfg.tuneMode == TuneMode::Auto && clearTone && !sample.pitchContour.isPolyphonic);
+
+    const bool hasContourStats = !sample.pitchContour.frameHz.empty();
+    const float harmonicity = hasContourStats ? std::clamp(sample.pitchContour.harmonicity, 0.0f, 1.0f) : 0.75f;
+    const float driftCents = hasContourStats ? std::max(0.0f, sample.pitchContour.pitchDriftCents) : 0.0f;
+    const float adaptiveFocusStrength = hasContourStats
+        ? std::clamp(0.14f + 0.86f * (1.0f - harmonicity), 0.14f, 0.95f)
+        : 0.45f;
+
+    const int atonalBaseOctave = (std::isfinite(sample.tone.dominantFrequencyHz)
+                                  && sample.tone.dominantFrequencyHz >= 1200.0) ? 60 : 48;
+
+    const bool hasMidiOctave = (midiNoteInOctave >= 0 && midiNoteInOctave < 12);
+    const bool hasMidiChannel = (midiNoteForChannels >= 0);
+    const bool hasTargetKey = (targetKeyPitchClass >= 0 && targetKeyPitchClass < 12);
+
+    if (hasMidiOctave || hasMidiChannel || hasTargetKey) {
+        double shiftSemitones = 0.0;
+        double targetMidi = srcExactMidi;
+        int atonalTargetMidi = atonalBaseOctave;
+
+        if (hasMidiChannel) {
+            if (manualRoot) {
+                const int semiDiff = std::clamp(midiNoteForChannels - cfg.rootNote, -48, 48);
+                shiftSemitones = static_cast<double>(semiDiff);
+                targetMidi = srcExactMidi + shiftSemitones;
+            }
+            if (detectedClear) {
+                const int rootKeyInOct3 = kMidiC3 + anchorPc;
+                const int semiDiff = std::clamp(midiNoteForChannels - rootKeyInOct3, -48, 48);
+                targetMidi = static_cast<double>(sample.tone.midiNote + semiDiff);
+                shiftSemitones = useLockMode ? (targetMidi - srcExactMidi) : static_cast<double>(semiDiff);
+            }
+            if (!clearTone) {
+                const int semiDiff = std::clamp(midiNoteForChannels - kMidiC3, -48, 48);
+                shiftSemitones = static_cast<double>(semiDiff);
+                const int targetPc = ((midiNoteForChannels % 12) + 12) % 12;
+                const int octaveOffset = (midiNoteForChannels / 12) - (kMidiC3 / 12);
+                atonalTargetMidi = std::clamp(atonalBaseOctave + targetPc + octaveOffset * 12, 12, 120);
+            }
+        }
+
+        if (!hasMidiChannel && hasMidiOctave) {
+            // Monotonic ascending keyboard within the track's octave: natural anchor plays 0 st,
+            // keys below tune down and keys above tune up so every scale ascends naturally.
+            int semiDiff = midiNoteInOctave - anchorPc;
+            if (clearTone) {
+                const int baseMidi = manualRoot ? std::clamp(cfg.rootNote, 0, 127)
+                                                : std::clamp(sample.tone.midiNote, 0, 127);
+                if (baseMidi + semiDiff < 19) {
+                    semiDiff += 12; // Guard against sub-audible targets below G0 (~24.5 Hz).
+                }
+                targetMidi = static_cast<double>(baseMidi + semiDiff);
+                shiftSemitones = useLockMode ? (targetMidi - srcExactMidi) : static_cast<double>(semiDiff);
+            }
+            if (!clearTone) {
+                shiftSemitones = static_cast<double>(semiDiff);
+                atonalTargetMidi = std::clamp(atonalBaseOctave + midiNoteInOctave, 12, 120);
+            }
+        }
+
+        if (!hasMidiChannel && !hasMidiOctave && hasTargetKey) {
+            if (clearTone && useLockMode) {
+                double wrapped = std::fmod(static_cast<double>(targetKeyPitchClass) - srcExactMidi, 12.0);
+                if (wrapped >= 6.0) {
+                    wrapped -= 12.0;
+                }
+                if (wrapped < -6.0) {
+                    wrapped += 12.0;
+                }
+                if (wrapped >= 6.0) {
+                    wrapped -= 12.0;
+                }
+                shiftSemitones = wrapped + static_cast<double>(extraSemitones);
+                targetMidi = srcExactMidi + shiftSemitones;
+            }
+            if (clearTone && !useLockMode) {
+                int wrappedInt = ((targetKeyPitchClass - anchorPc) % 12 + 12) % 12;
+                if (wrappedInt >= 6) {
+                    wrappedInt -= 12;
+                }
+                shiftSemitones = static_cast<double>(wrappedInt + extraSemitones);
+                targetMidi = srcExactMidi + shiftSemitones;
+            }
+            if (!clearTone) {
+                shiftSemitones = static_cast<double>(extraSemitones);
+                atonalTargetMidi = std::clamp(atonalBaseOctave + targetKeyPitchClass + extraSemitones, 12, 120);
+            }
+        }
+
+        // Shift / Transpose mode (and Auto for polyphonic chords, multi-note loops, and percussion):
+        // Uniform constant-interval time-preserving shift that keeps chords & melodies intact and
+        // bypasses completely at 0 st so natural-root playback is 100% unaltered.
+        if (!useLockMode) {
+            if (std::abs(shiftSemitones) <= 1.0e-4 && !tempoStretching && !livePitchActive) {
+                return out;
+            }
+            out.enabled = true;
+            out.hasClearTone = false;
+            out.useContour = false;
+            out.harmonicFocus = false;
+            out.harmonicFocusStrength = 0.0f;
+            out.transientLock = true;
+            out.manualRatio = std::pow(2.0, std::clamp(shiftSemitones, -48.0, 48.0) / 12.0);
+            return out;
+        }
+
+        // Monophonic Pitch Lock mode: transparent bypass when already cleanly in tune on target note.
+        if (clearTone) {
+            const double detuneErrCents = std::abs(targetMidi - srcExactMidi) * 100.0;
+            const bool alreadyCleanInTune = detuneErrCents <= 10.0
+                && driftCents <= 18.0f
+                && harmonicity >= 0.70f;
+            if (alreadyCleanInTune && !tempoStretching && !livePitchActive) {
+                return out;
+            }
+            out.enabled = true;
+            out.hasClearTone = true;
+            out.useContour = !manualRoot && !sample.pitchContour.isPolyphonic;
+            out.harmonicFocus = true;
+            out.harmonicFocusStrength = adaptiveFocusStrength;
+            out.transientLock = tempoStretching;
+            out.baseSourceHz = srcHz;
+            out.targetHz = 440.0 * std::pow(2.0, (targetMidi - 69.0) / 12.0);
+            return out;
+        }
+
+        // Explicit Pitch Lock forced on an atonal sample: creative harmonic resonator onto target note.
+        out.enabled = true;
+        out.hasClearTone = false;
+        out.useContour = false;
+        out.harmonicFocus = true;
+        out.harmonicFocusStrength = 0.85f;
+        out.transientLock = true;
+        out.targetHz = 440.0 * std::pow(2.0, (static_cast<double>(atonalTargetMidi) - 69.0) / 12.0);
+        out.manualRatio = std::pow(2.0, std::clamp(shiftSemitones, -48.0, 48.0) / 12.0);
+        return out;
+    }
+
+    if (!tempoStretching && extraSemitones == 0 && !livePitchActive) {
+        return out;
+    }
+
+    out.enabled = true;
+    out.harmonicFocus = false;
+    out.harmonicFocusStrength = 0.0f;
+    out.transientLock = !useLockMode || tempoStretching;
+    if (useLockMode && clearTone) {
+        out.targetHz = srcHz * std::pow(2.0, static_cast<double>(extraSemitones) / 12.0);
+        out.baseSourceHz = srcHz;
+        out.hasClearTone = true;
+        out.useContour = false;
+        return out;
+    }
+    out.targetHz = 0.0;
+    out.manualRatio = std::pow(2.0, static_cast<double>(std::clamp(extraSemitones, -48, 48)) / 12.0);
+    return out;
 }
 
 struct ManualHit {
@@ -119,6 +300,7 @@ struct Engine::Impl {
     dsp::MasterBus masterBus;
 
     std::atomic<int> trackCount { 4 };
+    std::atomic<int> midiRouting { static_cast<int>(MidiRouting::Octaves) };
     std::atomic<int> activePage { 0 };
     std::atomic<float> swing { 0.0f };
     std::atomic<float> accentAmount { 0.0f };
@@ -138,6 +320,7 @@ struct Engine::Impl {
     bool wasPlaying = false;
     double visualPpq = 0.0;
     double internalPpq = 0.0;
+    double currentBpm = 120.0;
     std::atomic<float> displayBarPhase { 0.0f };
     std::atomic<double> displayPpq { 0.0 };
     std::atomic<double> displayBpm { 120.0 };
@@ -332,6 +515,7 @@ void Engine::process(float* left,
     const uint64_t seenGen = impl_->publishGen.load(std::memory_order_acquire);
 
     const double effectiveBpm = (std::isfinite(transport.bpm) && transport.bpm > 10.0) ? transport.bpm : 120.0;
+    impl_->currentBpm = effectiveBpm;
     impl_->displayBpm.store(effectiveBpm, std::memory_order_relaxed);
     impl_->masterBus.setOutputDb(impl_->outputDb.load(std::memory_order_relaxed));
 
@@ -391,17 +575,13 @@ void Engine::process(float* left,
                 const int chIdx = std::clamp(trackCfg.midiChannel, 1, 16) - 1;
                 const double combinedPitch = impl_->channelPitchBendRatio[static_cast<size_t>(chIdx)]
                                            * impl_->masterTuningRatio;
-                int semitone = hit.semitone;
+                const bool pitchModified = std::abs(combinedPitch - 1.0) > 1.0e-6;
                 dsp::VoiceSettings voiceSettings;
-                if (trackCfg.targetKey >= 0 && trackCfg.targetKey < 12) {
-                    const auto root = sampleRootPitch(*samplePtr, trackCfg);
-                    if (root.hasRoot) {
-                        semitone += ((trackCfg.targetKey - (root.midiNote % 12) + 18) % 12) - 6;
-                        voiceSettings.fineTuneCents = root.detuneCancelCents;
-                    }
-                }
+                voiceSettings.autoTune = resolveAutoTune(
+                    *samplePtr, trackCfg, trackCfg.targetKey, -1, -1, hit.semitone, pitchModified, effectiveBpm);
+                const int rawSemitone = voiceSettings.autoTune.enabled ? 0 : hit.semitone;
                 impl_->tracks[static_cast<size_t>(hit.track)].triggerVoice(
-                    samplePtr, hit.velocity, semitone, impl_->sampleRate, trackCfg, voiceSettings, combinedPitch);
+                    samplePtr, hit.velocity, rawSemitone, impl_->sampleRate, trackCfg, voiceSettings, combinedPitch);
             }
         }
     }
@@ -499,7 +679,7 @@ void Engine::process(float* left,
                 std::fill(impl_->scratchRight.begin(), impl_->scratchRight.begin() + chunkLen, 0.0f);
                 // Muted/solo-silenced/hidden tracks advance voices into scratch and discard the audio
                 // so unmuting never resumes a stale mid-sample voice.
-                track.render(impl_->scratchLeft.data(), impl_->scratchRight.data(), chunkLen, cfg);
+                track.render(impl_->scratchLeft.data(), impl_->scratchRight.data(), chunkLen, cfg, effectiveBpm);
                 if (!audible) {
                     pos += chunkLen;
                     continue;
@@ -545,16 +725,12 @@ void Engine::process(float* left,
             voiceSettings.subSampleOffset = hit.subSampleOffset;
             voiceSettings.fineTuneCents = hit.fineTuneCents;
             voiceSettings.accentGain = hit.accentGain;
-            int semitone = hit.step.semitoneOffset;
-            if (cfg.targetKey >= 0 && cfg.targetKey < 12) {
-                const auto root = sampleRootPitch(*samplePtr, cfg);
-                if (root.hasRoot) {
-                    semitone += ((cfg.targetKey - (root.midiNote % 12) + 18) % 12) - 6;
-                    voiceSettings.fineTuneCents += root.detuneCancelCents;
-                }
-            }
+            const bool pitchModified = std::abs(combinedPitch - 1.0) > 1.0e-6;
+            voiceSettings.autoTune = resolveAutoTune(
+                *samplePtr, cfg, cfg.targetKey, -1, -1, hit.step.semitoneOffset, pitchModified, effectiveBpm);
+            const int rawSemitone = voiceSettings.autoTune.enabled ? 0 : hit.step.semitoneOffset;
             impl_->tracks[static_cast<size_t>(hit.trackIndex)].triggerVoice(
-                samplePtr, hit.step.velocity, semitone, impl_->sampleRate,
+                samplePtr, hit.step.velocity, rawSemitone, impl_->sampleRate,
                 cfg, voiceSettings, combinedPitch);
         }
 
@@ -586,34 +762,47 @@ void Engine::process(float* left,
 }
 
 void Engine::noteOn(int channel1to16, int midiNote, float velocity) noexcept {
-    if (channel1to16 < 1 || channel1to16 > 16) {
+    if (channel1to16 < 1 || channel1to16 > 16 || midiNote < 0 || midiNote > 127) {
         return;
     }
 
     const int chIdx = channel1to16 - 1;
-    if (midiNote >= 0 && midiNote < 128) {
-        impl_->sustainHeldNotes[static_cast<size_t>(chIdx)][static_cast<size_t>(midiNote)] = false;
-    }
+    impl_->sustainHeldNotes[static_cast<size_t>(chIdx)][static_cast<size_t>(midiNote)] = false;
 
     const int activeTracks = impl_->trackCount.load(std::memory_order_relaxed);
+    const MidiRouting routing = midiRouting();
+    const int noteOctave = (midiNote / 12) - 2;
+    const int targetPitchClass = ((midiNote % 12) + 12) % 12;
     const double combinedPitch = impl_->channelPitchBendRatio[static_cast<size_t>(chIdx)] * impl_->masterTuningRatio;
 
     for (int trackIdx = 0; trackIdx < activeTracks; ++trackIdx) {
         const TrackSettings cfg = impl_->trackSettings[static_cast<size_t>(trackIdx)].load();
-        if (cfg.midiChannel != channel1to16 || cfg.mode != TrackMode::MidiInput) {
+        if (cfg.mode != TrackMode::MidiInput) {
+            continue;
+        }
+        if (routing == MidiRouting::Octaves && kTrackMidiOctaves[static_cast<size_t>(trackIdx)] != noteOctave) {
+            continue;
+        }
+        if (routing == MidiRouting::Channels && cfg.midiChannel != channel1to16) {
             continue;
         }
         const SampleData* samplePtr = impl_->liveSampleForTrack(trackIdx);
         if (samplePtr == nullptr) {
             continue;
         }
-        const auto root = sampleRootPitch(*samplePtr, cfg);
-        const int semitoneOffset = std::clamp(midiNote - root.midiNote, -48, 48);
         dsp::VoiceSettings voiceSettings;
         voiceSettings.midiNote = midiNote;
-        voiceSettings.fineTuneCents = root.detuneCancelCents;
+        const bool pitchModified = std::abs(combinedPitch - 1.0) > 1.0e-6;
+        if (routing == MidiRouting::Octaves) {
+            voiceSettings.autoTune = resolveAutoTune(
+                *samplePtr, cfg, -1, targetPitchClass, -1, 0, pitchModified, impl_->currentBpm);
+        }
+        if (routing == MidiRouting::Channels) {
+            voiceSettings.autoTune = resolveAutoTune(
+                *samplePtr, cfg, -1, -1, midiNote, 0, pitchModified, impl_->currentBpm);
+        }
         auto& track = impl_->tracks[static_cast<size_t>(trackIdx)];
-        track.triggerVoice(samplePtr, velocity, semitoneOffset, impl_->sampleRate, cfg, voiceSettings, combinedPitch);
+        track.triggerVoice(samplePtr, velocity, 0, impl_->sampleRate, cfg, voiceSettings, combinedPitch);
         track.setPitchBendMultiplier(combinedPitch);
     }
     impl_->syncActiveVoiceSamples();
@@ -628,8 +817,10 @@ void Engine::noteOff(int channel1to16, int midiNote) noexcept {
         impl_->sustainHeldNotes[static_cast<size_t>(chIdx)][static_cast<size_t>(midiNote)] = true;
         return;
     }
+    const MidiRouting routing = midiRouting();
     for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
-        if (impl_->trackSettings[static_cast<size_t>(trackIdx)].midiChannel.load(std::memory_order_relaxed) != channel1to16) {
+        if (routing == MidiRouting::Channels
+            && impl_->trackSettings[static_cast<size_t>(trackIdx)].midiChannel.load(std::memory_order_relaxed) != channel1to16) {
             continue;
         }
         impl_->tracks[static_cast<size_t>(trackIdx)].noteOff(midiNote);
@@ -661,8 +852,10 @@ void Engine::setPitchBend(int channel1to16, float semitones) noexcept {
     const double ratio = std::pow(2.0, std::clamp(safeSemi, -24.0, 24.0) / 12.0);
     impl_->channelPitchBendRatio[static_cast<size_t>(chIdx)] = ratio;
     const double combined = ratio * impl_->masterTuningRatio;
+    const MidiRouting routing = midiRouting();
     for (int trackIdx = 0; trackIdx < kMaxTracks; ++trackIdx) {
-        if (impl_->trackSettings[static_cast<size_t>(trackIdx)].midiChannel.load(std::memory_order_relaxed) != channel1to16) {
+        if (routing == MidiRouting::Channels
+            && impl_->trackSettings[static_cast<size_t>(trackIdx)].midiChannel.load(std::memory_order_relaxed) != channel1to16) {
             continue;
         }
         impl_->tracks[static_cast<size_t>(trackIdx)].setPitchBendMultiplier(combined);
@@ -761,6 +954,15 @@ int Engine::trackCount() const noexcept {
     return impl_->trackCount.load(std::memory_order_relaxed);
 }
 
+void Engine::setMidiRouting(MidiRouting routing) noexcept {
+    const int clamped = std::clamp(static_cast<int>(routing), 0, 1);
+    impl_->midiRouting.store(clamped, std::memory_order_relaxed);
+}
+
+MidiRouting Engine::midiRouting() const noexcept {
+    return static_cast<MidiRouting>(impl_->midiRouting.load(std::memory_order_relaxed));
+}
+
 void Engine::setActivePage(Page page) noexcept {
     const int clamped = std::clamp(static_cast<int>(page), 0, kNumPages - 1);
     impl_->activePage.store(clamped, std::memory_order_relaxed);
@@ -855,6 +1057,7 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
     const int nextKey = std::clamp(settings.targetKey, -1, 11);
     const int nextRoot = std::clamp(settings.rootNote, -1, 127);
     const int nextMode = std::clamp(static_cast<int>(settings.mode), 0, 1);
+    const int nextTuneMode = std::clamp(static_cast<int>(settings.tuneMode), 0, 2);
 
     const bool unchanged = dst.midiChannel.load(std::memory_order_relaxed) == nextCh
         && dst.volume.load(std::memory_order_relaxed) == nextVol
@@ -874,7 +1077,9 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
         && dst.releaseSeconds.load(std::memory_order_relaxed) == nextRelease
         && dst.targetKey.load(std::memory_order_relaxed) == nextKey
         && dst.rootNote.load(std::memory_order_relaxed) == nextRoot
-        && dst.mode.load(std::memory_order_relaxed) == nextMode;
+        && dst.mode.load(std::memory_order_relaxed) == nextMode
+        && dst.tempoMatch.load(std::memory_order_relaxed) == settings.tempoMatch
+        && dst.tuneMode.load(std::memory_order_relaxed) == nextTuneMode;
     if (unchanged) {
         return;
     }
@@ -898,6 +1103,8 @@ void Engine::setTrackSettings(int track, const TrackSettings& settings) noexcept
     dst.targetKey.store(nextKey, std::memory_order_relaxed);
     dst.rootNote.store(nextRoot, std::memory_order_relaxed);
     dst.mode.store(nextMode, std::memory_order_relaxed);
+    dst.tempoMatch.store(settings.tempoMatch, std::memory_order_relaxed);
+    dst.tuneMode.store(nextTuneMode, std::memory_order_relaxed);
     impl_->trackSettingsRev.fetch_add(1, std::memory_order_release);
 }
 

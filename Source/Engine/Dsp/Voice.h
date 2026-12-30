@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AutoTuner.h"
 #include "Envelope.h"
 #include "Filters.h"
 #include "Sample.h"
@@ -26,6 +27,7 @@ struct VoiceSettings {
     int chokeGroup = 0;
     int midiNote = -1;
     float accentGain = 1.0f;
+    AutoTuneConfig autoTune {};
 };
 
 // Polyphonic sample playback voice. Holds a non-owning raw pointer to SampleData so the audio
@@ -46,9 +48,10 @@ public:
     void choke() noexcept;
     void setPitchBendMultiplier(double ratio) noexcept;
     void updateFilterSettings(float lowPassHz, float highPassHz) noexcept;
-    // Applies track Level, Pan, Drive and Tune to a voice that is already sounding. Level and pan
-    // glide over about 5 ms so a moving control does not click.
-    void updateLiveSettings(float volume, float pan, float driveAmount, int trackTune) noexcept;
+    // Applies track Level, Pan, Drive, Tune and Tempo Match stretch to a voice that is already sounding.
+    // Level and pan glide over about 5 ms so a moving control does not click.
+    void updateLiveSettings(float volume, float pan, float driveAmount, int trackTune,
+                            double timeStretchRatio = 1.0) noexcept;
 
     [[nodiscard]] bool isPlaying() const noexcept { return isPlaying_; }
     [[nodiscard]] bool hasActiveTail() const noexcept { return tailPos_ < tailLength_; }
@@ -76,6 +79,7 @@ private:
     AdsrEnvelope envelope_;
     SvfFilter filter_;
     Drive drive_;
+    AutoTuner autoTuner_;
 
     std::array<float, kMaxShadowTailFrames> tailLeft_ {};
     std::array<float, kMaxShadowTailFrames> tailRight_ {};
@@ -100,6 +104,8 @@ private:
     int trackTune_ = 0;
     double fineSemitones_ = 0.0;
     double rateRatio_ = 1.0; // sample rate / host rate
+    double timeStretchRatio_ = 1.0;
+    AutoTuneConfig baseAutoTune_ {};
     int chokeGroup_ = 0;
     int midiNote_ = -1;
     int activeMipIndex_ = -1;

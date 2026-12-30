@@ -52,13 +52,21 @@ void Track::triggerVoice(const SampleData* sample,
     nextVoiceIndex_ = (chosenIndex + 1) % kVoicesPerTrack;
 }
 
-void Track::render(float* leftOut, float* rightOut, int numFrames, const TrackSettings& settings) noexcept {
+void Track::render(float* leftOut, float* rightOut, int numFrames, const TrackSettings& settings,
+                   double hostBpm) noexcept {
     for (auto& voice : voices_) {
         if (!voice.isPlaying() && !voice.hasActiveTail()) {
             continue;
         }
+        double timeStretch = 1.0;
+        const SampleData* sample = voice.samplePtr();
+        if (settings.tempoMatch && sample != nullptr
+            && std::isfinite(sample->detectedBpm) && sample->detectedBpm > 10.0
+            && std::isfinite(hostBpm) && hostBpm > 10.0) {
+            timeStretch = std::clamp(hostBpm / sample->detectedBpm, 0.25, 4.0);
+        }
         voice.updateFilterSettings(settings.lowPassHz, settings.highPassHz);
-        voice.updateLiveSettings(settings.volume, settings.pan, settings.drive, settings.tune);
+        voice.updateLiveSettings(settings.volume, settings.pan, settings.drive, settings.tune, timeStretch);
         voice.renderNextBlock(leftOut, rightOut, numFrames);
     }
 }

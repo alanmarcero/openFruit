@@ -28,8 +28,29 @@ enum class StepRate : int { Sixteenth = 0, ThirtySecond = 1, SixtyFourth = 2 };
 
 inline constexpr std::array<double, 3> kStepsPerQuarter { 4.0, 8.0, 16.0 };
 
-// What plays a track: its step pattern (with the transport), or MIDI notes on its MIDI channel.
+// What plays a track: its step pattern (with the transport), or MIDI notes on its MIDI channel/octave.
 enum class TrackMode : int { Sequence = 0, MidiInput = 1 };
+
+// How incoming MIDI notes choose which track to play: one octave per track on any channel
+// (default), or per-track MIDI channel 1..16 across the full keyboard.
+enum class MidiRouting : int { Octaves = 0, Channels = 1 };
+
+// Per-track pitch engine behavior: Auto chooses Pitch Lock for single-note tonal samples and
+// Transpose for chords, multi-note loops, and percussion; Lock forces monophonic contour &
+// harmonic focusing; Shift forces polyphonic time-preserving constant-interval transposition.
+enum class TuneMode : int { Auto = 0, Lock = 1, Shift = 2 };
+
+// DAW MIDI note convention (Middle C = C3 = MIDI 60, octave = midiNote / 12 - 2).
+inline constexpr int kMidiC3 = 60;
+inline constexpr int kNoMidiOctave = -99;
+
+// Assigned MIDI octave per track in Octaves routing: Track 1 = Oct 3 (C3-B3), Track 2 = Oct 2,
+// Track 3 = Oct 1, Track 4 = Oct 0, Track 5 = Oct 4, continuing up to Oct 8 then Oct -1 and -2.
+// Tracks 12..16 exceed the 11 octaves in MIDI 0..127 and have no octave slot.
+inline constexpr std::array<int, kMaxTracks> kTrackMidiOctaves {
+    3, 2, 1, 0, 4, 5, 6, 7, 8, -1, -2,
+    kNoMidiOctave, kNoMidiOctave, kNoMidiOctave, kNoMidiOctave, kNoMidiOctave
+};
 
 enum class Theme : int { CyberpunkNeon = 0, CitrusClassic = 1, SynthwaveOutrun = 2, AcidMatrix = 3 };
 
@@ -118,8 +139,10 @@ struct TrackSettings {
     float sustain = 1.0f;
     float releaseSeconds = 0.0f;
     int targetKey = -1; // -1 = off, 0..11 = C..B
-    int rootNote = -1;  // -1 = auto (detected note moved into octave 3 if clear, else C3), 0..127 = manual MIDI root
+    int rootNote = -1;  // -1 = auto (detected note contour), 0..127 = manual MIDI root
     TrackMode mode = TrackMode::MidiInput;
+    bool tempoMatch = false; // Time-stretch loop playback to match DAW BPM without changing pitch
+    TuneMode tuneMode = TuneMode::Auto;
 };
 
 struct GrooveSettings {

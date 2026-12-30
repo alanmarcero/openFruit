@@ -16,7 +16,7 @@
 
 namespace openfruit::editor {
 
-inline constexpr int kTrackLaneWidth = 368;
+inline constexpr int kTrackLaneWidth = 436;
 inline constexpr int kPadGroupGap = 4;
 
 class SamplePadButton final : public PopupButton {
@@ -60,6 +60,7 @@ public:
 
     [[nodiscard]] int trackIndex() const noexcept { return trackIdx_; }
     [[nodiscard]] bool isSoloed() const noexcept { return soloBtn_.getToggleState(); }
+    [[nodiscard]] const juce::String& midiBadge() const noexcept { return midiBadgeText_; }
 
     std::function<void(int trackIdx)> onSelectTrack;
     std::function<void(int trackIdx, int stepIdx)> onSelectStep;
@@ -91,6 +92,7 @@ private:
 
     LockableToggleButton muteBtn_ { "M" };
     LockableToggleButton soloBtn_ { "S" };
+    LockableToggleButton tempoBtn_ { "T" };
     LockableSlider levelKnob_;
     LockableSlider panKnob_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> levelAttachment_;
@@ -106,6 +108,8 @@ private:
     bool fileDragHover_ = false;
     float meterLevel_ = 0.0f;
     int selectedStep_ = -1;
+    juce::String midiBadgeText_;
+    bool midiBadgeActive_ = true;
 
     bool editOpen_ = false;
     int paintStep_ = 0;

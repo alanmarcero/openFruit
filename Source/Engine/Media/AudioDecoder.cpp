@@ -46,6 +46,17 @@ std::optional<DecodedAudio> readFromJuceReader(std::unique_ptr<juce::AudioFormat
     DecodedAudio result;
     result.sampleRate = reader->sampleRate;
     result.totalFrames = totalFrames;
+    for (const char* key : { "acid_tempo", "BPM", "TBPM", "TEMPO", "Meta_BPM", "bpm", "tempo" }) {
+        const auto raw = reader->metadataValues.getValue(key, {});
+        if (raw.isEmpty()) {
+            continue;
+        }
+        const double parsed = raw.trim().getDoubleValue();
+        if (std::isfinite(parsed) && parsed >= 40.0 && parsed <= 240.0) {
+            result.embeddedBpm = parsed;
+            break;
+        }
+    }
     result.channels.assign(static_cast<size_t>(channels),
                            std::vector<float>(static_cast<size_t>(framesToDecode), 0.0f));
 
@@ -95,6 +106,9 @@ std::optional<DecodedAudio> parseWaveOrAiffMemory(const uint8_t* data, size_t si
     int bitsPerSample = 0;
     int audioFormat = 1;
     bool isBigEndian = isFormAiff;
+
+    double embeddedBpm = 0.0;
+    uint32_t acidBeats = 0;
 
     if (isFormAiff) {
         if (sizeBytes < 46) {
@@ -190,6 +204,21 @@ std::optional<DecodedAudio> parseWaveOrAiffMemory(const uint8_t* data, size_t si
                 }
             }
 
+            if (std::memcmp(data + offset, "acid", 4) == 0 && safeChunkSize >= 24) {
+                const uint32_t acidFlags = juce::ByteOrder::littleEndianInt(data + chunkDataOffset);
+                const bool isOneShot = (acidFlags & 0x01u) != 0;
+                const uint32_t numBeats = juce::ByteOrder::littleEndianInt(data + chunkDataOffset + 12);
+                const uint32_t tempoBits = juce::ByteOrder::littleEndianInt(data + chunkDataOffset + 20);
+                float acidTempo = 0.0f;
+                std::memcpy(&acidTempo, &tempoBits, sizeof(float));
+                if (!isOneShot && std::isfinite(acidTempo) && acidTempo >= 40.0f && acidTempo <= 240.0f) {
+                    embeddedBpm = static_cast<double>(acidTempo);
+                }
+                if (!isOneShot && embeddedBpm <= 0.0 && numBeats >= 1 && numBeats <= 256) {
+                    acidBeats = numBeats;
+                }
+            }
+
             if (std::memcmp(data + offset, "data", 4) == 0) {
                 pcmData = data + chunkDataOffset;
                 const bool useDs64 = chunkSize == 0xFFFFFFFFu && ds64DataBytes > 0;
@@ -198,9 +227,6 @@ std::optional<DecodedAudio> parseWaveOrAiffMemory(const uint8_t* data, size_t si
                 if (useDs64) {
                     availablePcmBytes = static_cast<size_t>(
                         std::min<uint64_t>(sizeBytes - chunkDataOffset, ds64DataBytes));
-                }
-                if (channels > 0 && bitsPerSample > 0) {
-                    break;
                 }
             }
 
@@ -238,9 +264,18 @@ std::optional<DecodedAudio> parseWaveOrAiffMemory(const uint8_t* data, size_t si
         framesToDecode = std::min(availableFrames, maxFrames);
     }
 
+    if (embeddedBpm <= 0.0 && acidBeats > 0 && totalFrames > 0 && sampleRate > 1000) {
+        const double inferred = 60.0 * static_cast<double>(acidBeats)
+            / (static_cast<double>(totalFrames) / static_cast<double>(sampleRate));
+        if (std::isfinite(inferred) && inferred >= 40.0 && inferred <= 240.0) {
+            embeddedBpm = inferred;
+        }
+    }
+
     DecodedAudio result;
     result.sampleRate = static_cast<double>(sampleRate);
     result.totalFrames = totalFrames;
+    result.embeddedBpm = embeddedBpm;
     result.channels.assign(static_cast<size_t>(channels),
                            std::vector<float>(static_cast<size_t>(framesToDecode), 0.0f));
 
@@ -361,6 +396,56 @@ std::optional<DecodedAudio> decodeAudioFile(const std::string& path, int64_t max
     formatManager.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
     if (auto juceDecoded = readFromJuceReader(std::move(reader), maxFrames)) {
+        // Check WAV acid metadata when JUCE's reader did not already supply a BPM tag.
+        if (juceDecoded->embeddedBpm <= 0.0 && file.hasFileExtension("wav;bwf")) {
+            juce::FileInputStream waveIn(file);
+            if (waveIn.openedOk()) {
+                std::array<uint8_t, 12> hdr {};
+                if (waveIn.read(hdr.data(), 12) == 12
+                    && (std::memcmp(hdr.data(), "RIFF", 4) == 0 || std::memcmp(hdr.data(), "RF64", 4) == 0
+                        || std::memcmp(hdr.data(), "BW64", 4) == 0)
+                    && std::memcmp(hdr.data() + 8, "WAVE", 4) == 0) {
+                    const int64_t totalBytes = waveIn.getTotalLength();
+                    while (waveIn.getPosition() + 8 <= totalBytes) {
+                        std::array<uint8_t, 8> ch {};
+                        if (waveIn.read(ch.data(), 8) != 8) {
+                            break;
+                        }
+                        const uint32_t chunkSize = juce::ByteOrder::littleEndianInt(ch.data() + 4);
+                        const int64_t nextPos = waveIn.getPosition() + static_cast<int64_t>(chunkSize)
+                            + static_cast<int64_t>(chunkSize & 1u);
+                        if (std::memcmp(ch.data(), "acid", 4) == 0 && chunkSize >= 24) {
+                            std::array<uint8_t, 24> acid {};
+                            if (waveIn.read(acid.data(), 24) == 24) {
+                                const uint32_t acidFlags = juce::ByteOrder::littleEndianInt(acid.data());
+                                const uint32_t numBeats = juce::ByteOrder::littleEndianInt(acid.data() + 12);
+                                const uint32_t tempoBits = juce::ByteOrder::littleEndianInt(acid.data() + 20);
+                                float acidTempo = 0.0f;
+                                std::memcpy(&acidTempo, &tempoBits, sizeof(float));
+                                if ((acidFlags & 0x01u) == 0 && std::isfinite(acidTempo)
+                                    && acidTempo >= 40.0f && acidTempo <= 240.0f) {
+                                    juceDecoded->embeddedBpm = static_cast<double>(acidTempo);
+                                }
+                                if ((acidFlags & 0x01u) == 0 && juceDecoded->embeddedBpm <= 0.0
+                                    && numBeats >= 1 && numBeats <= 256
+                                    && juceDecoded->totalFrames > 0 && juceDecoded->sampleRate > 1000.0) {
+                                    const double inferred = 60.0 * static_cast<double>(numBeats)
+                                        / (static_cast<double>(juceDecoded->totalFrames) / juceDecoded->sampleRate);
+                                    if (std::isfinite(inferred) && inferred >= 40.0 && inferred <= 240.0) {
+                                        juceDecoded->embeddedBpm = inferred;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        if (nextPos <= waveIn.getPosition() || nextPos > totalBytes) {
+                            break;
+                        }
+                        waveIn.setPosition(nextPos);
+                    }
+                }
+            }
+        }
         return juceDecoded;
     }
 
@@ -429,7 +514,8 @@ SamplePtr loadSampleFile(const std::string& path, const ToneAnalysis* knownTone,
         knownTone = &analysed;
     }
     limitPeak(decoded->channels, peakCeiling);
-    return makeSample(name, path, decoded->sampleRate, std::move(decoded->channels), knownTone);
+    return makeSample(name, path, decoded->sampleRate, std::move(decoded->channels), knownTone,
+                      decoded->embeddedBpm);
 }
 
 } // namespace openfruit::engine

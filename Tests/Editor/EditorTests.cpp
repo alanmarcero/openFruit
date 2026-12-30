@@ -750,7 +750,11 @@ TEST_CASE("Parameter menu has three top-level items", "[editor][menus]") {
     juce::PopupMenu menu;
     std::vector<float> paramValues;
     addThreeItemParamMenu(menu, processor, openfruit::params::kSwing, paramValues, false);
-    CHECK(menu.getNumItems() == 3);
+    CHECK(menu.getNumItems() == 4);
+    bool hasLearn = false;
+    juce::PopupMenu::MenuItemIterator it(menu);
+    while (it.next()) { if (it.getItem().text == "MIDI Learn") hasLearn = true; }
+    CHECK(hasLearn);
 }
 
 TEST_CASE("Pattern and parameter menu ids never collide", "[editor][menus]") {
@@ -767,7 +771,7 @@ TEST_CASE("Pattern and parameter menu ids never collide", "[editor][menus]") {
     std::vector<float> values;
     addThreeItemParamMenu(menu, processor, openfruit::params::kPage, values, false);
 
-    CHECK(menu.getNumItems() == 8);
+    CHECK(menu.getNumItems() == 9);
     std::vector<int> ids;
     collectMenuIds(menu, ids);
     const std::set<int> uniqueIds(ids.begin(), ids.end());
@@ -1704,4 +1708,99 @@ TEST_CASE("Main-view sample arrow buttons and Left/Right keys step through sampl
 
     processor.setSampleFolder(previousFolder);
     dir.deleteRecursively();
+}
+
+TEST_CASE("Transport MIDI mode toggles Octaves/Channels and tracks display their octave and tempo match", "[editor][midi][tempo]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenFruitAudioProcessor processor;
+    auto editor = openEditor(processor);
+    editor->setSize(1280, 800);
+    editor->refresh();
+
+    auto* octavesBtn = findButton(*editor, "Octaves");
+    auto* channelsBtn = findButton(*editor, "Channels");
+    REQUIRE(octavesBtn != nullptr);
+    REQUIRE(channelsBtn != nullptr);
+    CHECK(octavesBtn->getToggleState());
+    CHECK_FALSE(channelsBtn->getToggleState());
+
+    auto* row0 = findVisible<TrackRow>(*editor);
+    REQUIRE(row0 != nullptr);
+    CHECK(row0->midiBadge() == "Oct 3");
+
+    // Inspector shows the track's MIDI octave readout in Octaves mode and hides the channel combo.
+    auto* octaveLabel = findVisible<juce::Label>(*editor, "MIDI octave");
+    REQUIRE(octaveLabel != nullptr);
+    CHECK(octaveLabel->getText() == "Oct 3 (C3-B3)");
+    CHECK(findVisible<juce::ComboBox>(*editor, "MIDI input") == nullptr);
+
+    // Selecting track 2 updates the octave readout to Oct 2 (C2-B2).
+    editor->selectTrack(1);
+    editor->refresh();
+    CHECK(octaveLabel->getText() == "Oct 2 (C2-B2)");
+
+    // Clicking Channels switches track badges to Ch N and shows the MIDI channel dropdown.
+    click(*channelsBtn);
+    editor->refresh();
+    CHECK(row0->midiBadge() == "Ch 1");
+    CHECK(findVisible<juce::ComboBox>(*editor, "MIDI input") != nullptr);
+    CHECK(findVisible<juce::Label>(*editor, "MIDI octave") == nullptr);
+
+    // Clicking Octaves switches back cleanly.
+    click(*octavesBtn);
+    editor->refresh();
+    CHECK(row0->midiBadge() == "Oct 3");
+
+    // Tempo match buttons on the track row and inspector stay in sync with track_tempo_match_0.
+    editor->selectTrack(0);
+    editor->refresh();
+    const auto* tempoRaw = processor.apvts().getRawParameterValue(
+        openfruit::params::trackId(openfruit::params::TrackParam::TempoMatch, 0));
+    REQUIRE(tempoRaw->load() == 0.0f);
+
+    auto* rowTempo = findButton(*row0, "T");
+    auto* inspTempo = findButton(*editor, "Tempo");
+    REQUIRE(rowTempo != nullptr);
+    REQUIRE(inspTempo != nullptr);
+    click(*rowTempo);
+    editor->refresh();
+    CHECK(tempoRaw->load() == 1.0f);
+    CHECK(inspTempo->getToggleState());
+
+    click(*inspTempo);
+    editor->refresh();
+    CHECK(tempoRaw->load() == 0.0f);
+    CHECK_FALSE(rowTempo->getToggleState());
+
+    // Tune Mode segmented control (Auto / Lock / Shift) binds to track_tune_mode_0.
+    const auto* tuneModeRaw = processor.apvts().getRawParameterValue(
+        openfruit::params::trackId(openfruit::params::TrackParam::TuneMode, 0));
+    REQUIRE(tuneModeRaw->load() == 0.0f);
+    auto* lockBtn = findButton(*editor, "Lock");
+    auto* shiftBtn = findButton(*editor, "Shift");
+    REQUIRE(lockBtn != nullptr);
+    REQUIRE(shiftBtn != nullptr);
+    click(*shiftBtn);
+    editor->refresh();
+    CHECK(tuneModeRaw->load() == 2.0f);
+    click(*lockBtn);
+    editor->refresh();
+    CHECK(tuneModeRaw->load() == 1.0f);
+
+    // Sample browser displays active Octaves MIDI hint by default and switches to Channels hint.
+    editor->openSampleBrowser(0);
+    auto* browser = findVisible<SampleBrowserModal>(*editor);
+    REQUIRE(browser != nullptr);
+    bool sawOctaveHint = false;
+    std::function<void(juce::Component&)> scanLabels = [&](juce::Component& parent) {
+        if (auto* lbl = dynamic_cast<juce::Label*>(&parent)) {
+            if (lbl->getText().contains("MIDI Octave 3 (C3-B3)"))
+                sawOctaveHint = true;
+        }
+        for (int i = 0; i < parent.getNumChildComponents(); ++i)
+            scanLabels(*parent.getChildComponent(i));
+    };
+    scanLabels(*browser);
+    CHECK(sawOctaveHint);
+    browser->onClose();
 }

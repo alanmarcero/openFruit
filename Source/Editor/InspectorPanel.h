@@ -80,8 +80,11 @@ private:
     WaveformView trackWaveform_;
     juce::Label modeLabel_;
     SegmentedControl modeSeg_;
+    LockableToggleButton tempoMatchBtn_ { "Tempo" };
+    std::unique_ptr<juce::ParameterAttachment> tempoMatchAttachment_;
     juce::Label midiChLabel_;
     LockableComboBox midiChBox_;
+    juce::Label midiOctaveLabel_;
     std::unique_ptr<juce::ParameterAttachment> midiChAttachment_;
     SegmentedControl stepRateSeg_;
     juce::Label keyLabel_;
@@ -90,6 +93,8 @@ private:
     juce::Label rootLabel_;
     LockableComboBox rootBox_;
     std::unique_ptr<juce::ParameterAttachment> rootAttachment_;
+    juce::Label tuneModeLabel_;
+    SegmentedControl tuneModeSeg_;
     std::array<std::unique_ptr<FruitKnob>, 12> trackKnobs_;
 
     juce::Component stepPage_;

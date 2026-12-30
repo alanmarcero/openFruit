@@ -92,8 +92,14 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     modeSeg_.configure({ "Auto/Sequence", "MIDI Input" },
                        { "Auto/Sequence mode", "MIDI Input mode" },
                        { "Play this track's step pattern while the DAW plays. MIDI notes are ignored.",
-                         "Play this track from MIDI notes on its MIDI channel. The step pattern is ignored." });
+                         "Play this track from MIDI notes (by octave in Octaves mode, or by channel in Channels mode). Steps are ignored." });
     trackPage_.addAndMakeVisible(modeSeg_);
+
+    tempoMatchBtn_.setTitle("Track tempo match");
+    tempoMatchBtn_.setTooltip("Tempo match loop to DAW BPM without changing pitch");
+    tempoMatchBtn_.getProperties().set(prop::kSmallButton, true);
+    tempoMatchBtn_.setClickingTogglesState(true);
+    trackPage_.addAndMakeVisible(tempoMatchBtn_);
 
     midiChLabel_.setText("MIDI", juce::dontSendNotification);
     midiChLabel_.setFont(fonts_->label(10.5f));
@@ -103,8 +109,13 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     for (int ch = 1; ch <= 16; ++ch)
         midiChBox_.addItem("Ch " + juce::String(ch), ch);
     midiChBox_.setTitle("MIDI input");
-    midiChBox_.setTooltip("Incoming MIDI channel for this track");
+    midiChBox_.setTooltip("Incoming MIDI channel for this track in Channels MIDI mode");
     trackPage_.addAndMakeVisible(midiChBox_);
+
+    midiOctaveLabel_.setJustificationType(juce::Justification::centred);
+    midiOctaveLabel_.setFont(fonts_->mono(10.5f));
+    midiOctaveLabel_.setTitle("MIDI octave");
+    trackPage_.addAndMakeVisible(midiOctaveLabel_);
 
     stepRateSeg_.configure({ "1/16", "1/32", "1/64" },
                            { "1/16 step rate", "1/32 step rate", "1/64 step rate" },
@@ -121,7 +132,7 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     for (int pitchClass = 0; pitchClass < 12; ++pitchClass)
         keyBox_.addItem(juce::String(engine::midiNoteName(pitchClass + 12)).dropLastCharacters(1), pitchClass + 2);
     keyBox_.setTitle("Target key");
-    keyBox_.setTooltip("Tune sequenced and auditioned hits to the nearest octave of this note (cancels detected detune in Auto mode)");
+    keyBox_.setTooltip("Pitch-lock sequenced and auditioned hits to the nearest octave of this note without changing duration");
     trackPage_.addAndMakeVisible(keyBox_);
 
     rootLabel_.setText("ROOT", juce::dontSendNotification);
@@ -133,8 +144,21 @@ InspectorPanel::InspectorPanel(OpenFruitAudioProcessor& processor, ParamRegistry
     for (int midiNote = 0; midiNote < 128; ++midiNote)
         rootBox_.addItem(engine::midiNoteName(midiNote), midiNote + 2);
     rootBox_.setTitle("Root note");
-    rootBox_.setTooltip("Override the sample's root note for Key tuning and MIDI playback (Auto plays the sample naturally in octave 3: the detected note when clear, else C3)");
+    rootBox_.setTooltip("Override the sample's detected root note for pitch correction, Transpose, and MIDI playback (Auto uses the sample's detected pitch)");
     trackPage_.addAndMakeVisible(rootBox_);
+
+    tuneModeLabel_.setText("TUNE", juce::dontSendNotification);
+    tuneModeLabel_.setFont(fonts_->label(10.5f));
+    tuneModeLabel_.setJustificationType(juce::Justification::centredLeft);
+    trackPage_.addAndMakeVisible(tuneModeLabel_);
+
+    tuneModeSeg_.configure(
+        { "Auto", "Lock", "Shift" },
+        { "Auto tune mode", "Pitch lock mode", "Transpose shift mode" },
+        { "Auto: uses Pitch Lock on single-note samples and polyphonic Transpose on chords, multi-note loops, and percussion",
+          "Lock: monophonic pitch-lock with contour tracking and adaptive harmonic focus (natural in-tune root plays unaltered)",
+          "Shift: polyphonic time-preserving transpose for chords, multi-note melody loops (e.g. G-A-E to C-D-A), and Tempo Match" });
+    trackPage_.addAndMakeVisible(tuneModeSeg_);
 
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
         const auto& spec = kTrackKnobSpecs[i];
@@ -309,6 +333,8 @@ InspectorPanel::~InspectorPanel() {
     registry_.unregisterControl(&rootBox_);
     registry_.unregisterControl(&stepRateSeg_);
     registry_.unregisterControl(&modeSeg_);
+    registry_.unregisterControl(&tempoMatchBtn_);
+    registry_.unregisterControl(&tuneModeSeg_);
 }
 
 void InspectorPanel::setPalette(const Palette& palette) {
@@ -323,10 +349,16 @@ void InspectorPanel::setPalette(const Palette& palette) {
     trackSampleLabel_.setColour(juce::Label::textColourId, palette.text);
     nextSampleBtn_.setPalette(palette);
     midiChLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    midiOctaveLabel_.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+    midiOctaveLabel_.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
+    midiOctaveLabel_.setColour(juce::Label::textColourId, palette.accentPrimary);
     modeLabel_.setColour(juce::Label::textColourId, palette.textDim);
     modeSeg_.setAccentColour(palette.accentPrimary);
+    tempoMatchBtn_.setColour(juce::TextButton::buttonOnColourId, palette.accentPrimary);
     keyLabel_.setColour(juce::Label::textColourId, palette.textDim);
     rootLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    tuneModeLabel_.setColour(juce::Label::textColourId, palette.textDim);
+    tuneModeSeg_.setAccentColour(palette.accentPrimary);
     stepRateSeg_.setAccentColour(palette.accentPrimary);
     trackWaveform_.setPalette(palette);
     for (auto& knob : trackKnobs_) {
@@ -414,6 +446,7 @@ void InspectorPanel::bindTrackControls() {
         rootAttachment_->sendInitialUpdate();
         rootBox_.onChange = [this] {
             rootAttachment_->setValueAsCompleteGesture(static_cast<float>(rootBox_.getSelectedId() - 2));
+            refreshTrackView();
         };
     }
     bindComboControl(rootBox_, processor_, rootParamId, &registry_);
@@ -426,6 +459,26 @@ void InspectorPanel::bindTrackControls() {
     const auto modeParamId = params::trackId(params::TrackParam::Mode, trackIdx_);
     modeSeg_.bindChoiceParameter(processor_, modeParamId, &registry_);
     modeSeg_.setSelectedIndex(juce::roundToInt(processor_.midiCc().valueFor(modeParamId)), juce::dontSendNotification);
+
+    const auto tempoParamId = params::trackId(params::TrackParam::TempoMatch, trackIdx_);
+    tempoMatchAttachment_.reset();
+    if (auto* param = processor_.apvts().getParameter(tempoParamId)) {
+        tempoMatchAttachment_ = std::make_unique<juce::ParameterAttachment>(*param,
+            [this](float value) {
+                tempoMatchBtn_.setToggleState(value > 0.5f, juce::dontSendNotification);
+            });
+        tempoMatchAttachment_->sendInitialUpdate();
+        tempoMatchBtn_.onClick = [this] {
+            tempoMatchAttachment_->setValueAsCompleteGesture(tempoMatchBtn_.getToggleState() ? 1.0f : 0.0f);
+            refreshTrackView();
+        };
+    }
+    bindToggleControl(tempoMatchBtn_, processor_, tempoParamId, &registry_);
+
+    const auto tuneModeParamId = params::trackId(params::TrackParam::TuneMode, trackIdx_);
+    tuneModeSeg_.bindChoiceParameter(processor_, tuneModeParamId, &registry_);
+    const int tuneModeVal = juce::jlimit(0, 2, juce::roundToInt(processor_.midiCc().valueFor(tuneModeParamId)));
+    tuneModeSeg_.setSelectedIndex(tuneModeVal, juce::dontSendNotification);
 
     for (size_t i = 0; i < kTrackKnobSpecs.size(); ++i) {
         const auto& spec = kTrackKnobSpecs[i];
@@ -457,10 +510,62 @@ void InspectorPanel::refreshTrackView() {
         badge = "MISSING";
         trackWaveform_.setTooltip(name + " — sample file could not be loaded. Drop an audio file here or click Browse.");
     }
+    const bool tempoMatched = processor_.midiCc().valueFor(
+        params::trackId(params::TrackParam::TempoMatch, trackIdx_)) > 0.5f;
+    tempoMatchBtn_.setToggleState(tempoMatched, juce::dontSendNotification);
+
+    const int tuneModeVal = juce::jlimit(
+        0, 2,
+        juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::TuneMode, trackIdx_))));
+    tuneModeSeg_.setSelectedIndex(tuneModeVal, juce::dontSendNotification);
+
+    const bool isMidiInput = processor_.midiCc().valueFor(
+        params::trackId(params::TrackParam::Mode, trackIdx_)) > 0.5f;
+    const bool isChannels = processor_.midiCc().valueFor(params::kMidiRouting) > 0.5f;
+    const int assignedOctave = engine::kTrackMidiOctaves[static_cast<size_t>(trackIdx_)];
+    const int manualRootVal = juce::roundToInt(
+        processor_.midiCc().valueFor(params::trackId(params::TrackParam::RootNote, trackIdx_)));
+
+    int naturalPc = 0;
+    if (manualRootVal >= 0) {
+        naturalPc = ((manualRootVal % 12) + 12) % 12;
+    }
+    if (manualRootVal < 0 && sample != nullptr && sample->isLoaded && sample->tone.hasClearTone) {
+        naturalPc = ((sample->tone.midiNote % 12) + 12) % 12;
+    }
+    const juce::String naturalPitchName = juce::String(engine::midiNoteName(naturalPc + 12)).dropLastCharacters(1);
+    const juce::String naturalKeyText = (assignedOctave != engine::kNoMidiOctave)
+        ? (naturalPitchName + juce::String(assignedOctave))
+        : naturalPitchName;
+
     if (sample != nullptr && sample->isLoaded) {
-        badge = juce::String(engine::formatTone(sample->tone)) + " | "
-            + juce::String(engine::formatDuration(sample->tone));
+        const bool autoUsesLock = (manualRootVal >= 0 || sample->tone.hasClearTone)
+            && !sample->pitchContour.isPolyphonic;
+        tuneModeSeg_.setSegmentTooltip(
+            0, autoUsesLock
+                ? "Auto (active: Pitch Lock for single-note sample): locks pitch contour without changing duration; natural key plays unaltered when in tune"
+                : "Auto (active: Transpose for chords, multi-note loop, or percussion): shifts all notes uniformly while keeping duration and Tempo Match intact");
+
+        const bool showBpm = tempoMatched && sample->detectedBpm > 10.0;
+        const bool showNat = !isChannels && isMidiInput && assignedOctave != engine::kNoMidiOctave;
+        if (showBpm && showNat) {
+            const juce::String shortTone = (sample->tone.hasClearTone ? "" : "~") + juce::String(sample->tone.noteName);
+            badge = shortTone + " | " + juce::String(engine::formatDuration(sample->tone))
+                + " | " + juce::String(sample->detectedBpm, 1) + " BPM | Nat " + naturalKeyText;
+        }
+        if (!(showBpm && showNat)) {
+            badge = juce::String(engine::formatTone(sample->tone)) + " | "
+                + juce::String(engine::formatDuration(sample->tone));
+            if (showBpm) {
+                badge += " | " + juce::String(sample->detectedBpm, 1) + " BPM";
+            }
+            if (showNat) {
+                badge += " | Nat " + naturalKeyText;
+            }
+        }
         trackWaveform_.setTooltip(name + " — " + badge + " (drop audio file to replace)");
+        tempoMatchBtn_.setTooltip("Tempo match loop to DAW BPM without changing pitch (detected "
+                                  + juce::String(sample->detectedBpm, 1) + " BPM)");
     }
     if (sample == nullptr)
         trackWaveform_.setTooltip("Waveform and detected pitch for the selected track (drop audio file to load)");
@@ -480,9 +585,32 @@ void InspectorPanel::refreshTrackView() {
         0, 2,
         juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::Timing, trackIdx_))));
     stepRateSeg_.setSelectedIndex(timingVal, juce::dontSendNotification);
-    modeSeg_.setSelectedIndex(
-        juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::Mode, trackIdx_))),
-        juce::dontSendNotification);
+    modeSeg_.setSelectedIndex(isMidiInput ? 1 : 0, juce::dontSendNotification);
+
+    const bool visibilityChanged = midiChBox_.isVisible() != isChannels;
+    midiChBox_.setVisible(isChannels);
+    midiOctaveLabel_.setVisible(!isChannels);
+
+    if (assignedOctave != engine::kNoMidiOctave) {
+        const juce::String topNote = assignedOctave == 8 ? "G8" : ("B" + juce::String(assignedOctave));
+        const juce::String rangeText = "C" + juce::String(assignedOctave) + "-" + topNote;
+        midiOctaveLabel_.setColour(juce::Label::textColourId,
+                                   isMidiInput ? palette_.accentPrimary : palette_.textDim);
+        midiOctaveLabel_.setText("Oct " + juce::String(assignedOctave) + " (" + rangeText + ")",
+                                 juce::dontSendNotification);
+        midiOctaveLabel_.setTooltip("Octaves MIDI mode: Octave " + juce::String(assignedOctave) + " (" + rangeText
+                                    + ") on any channel plays Track " + juce::String(trackIdx_ + 1)
+                                    + ". Natural key " + naturalKeyText
+                                    + " plays unaltered; lower keys tune down and higher keys tune up.");
+    }
+    if (assignedOctave == engine::kNoMidiOctave) {
+        midiOctaveLabel_.setColour(juce::Label::textColourId, palette_.textDim);
+        midiOctaveLabel_.setText("No octave", juce::dontSendNotification);
+        midiOctaveLabel_.setTooltip("Octaves MIDI mode maps tracks 1-11 across all 11 MIDI octaves (Oct -2 to Oct 8). "
+                                    "Switch MIDI INPUT to Channels to trigger Track " + juce::String(trackIdx_ + 1) + " by MIDI.");
+    }
+    if (visibilityChanged)
+        repaint();
 }
 
 void InspectorPanel::refreshStepView() {
@@ -568,6 +696,13 @@ void InspectorPanel::paint(juce::Graphics& g) {
         const bool sampleMissing = trackWaveform_.isMissing();
         drawWell(trackIndexBadge_, palette_.panelEdge);
         drawWell(trackSampleLabel_, sampleMissing ? palette_.danger : palette_.panelEdge);
+        if (midiOctaveLabel_.isVisible()) {
+            const bool isMidiInput = processor_.midiCc().valueFor(
+                params::trackId(params::TrackParam::Mode, trackIdx_)) > 0.5f;
+            const bool hasOctave = engine::kTrackMidiOctaves[static_cast<size_t>(trackIdx_)] != engine::kNoMidiOctave;
+            const bool highlight = isMidiInput && hasOctave;
+            drawWell(midiOctaveLabel_, highlight ? palette_.accentPrimary.withAlpha(0.55f) : palette_.panelEdge);
+        }
     }
 }
 
@@ -620,7 +755,10 @@ void InspectorPanel::resized() {
     // Track tab layout: distribute waveform and 4x3 knob grid evenly across inspector height.
     {
         auto tArea = trackPage_.getLocalBounds();
-        auto hdr = tArea.removeFromTop(28);
+        const bool compact = tArea.getHeight() < 460;
+        const int ctrlH = compact ? 24 : 26;
+        const int rowPad = compact ? 4 : 5;
+        auto hdr = tArea.removeFromTop(compact ? 26 : 28);
         trackIndexBadge_.setBounds(hdr.removeFromLeft(26).reduced(0, 2));
         hdr.removeFromLeft(6);
         prevSampleBtn_.setBounds(hdr.removeFromLeft(24));
@@ -631,41 +769,52 @@ void InspectorPanel::resized() {
         hdr.removeFromRight(3);
         trackSampleLabel_.setBounds(hdr);
 
-        tArea.removeFromTop(8);
-        // The waveform gives up height first so the three control rows (114 px) and the knob grid
-        // (3 rows of at least 64 px, 4 px apart) fit.
-        const int waveH = juce::jlimit(40, 146, juce::jmin((tArea.getHeight() - 70) / 4, tArea.getHeight() - 314));
+        tArea.removeFromTop(rowPad);
+        const int controlsBlockH = ctrlH * 4 + rowPad * 4 + 6;
+        const int minKnobGridH = 196;
+        const int maxWaveForFit = std::max(36, tArea.getHeight() - controlsBlockH - minKnobGridH);
+        const int waveH = juce::jlimit(36, 136, juce::jmin((tArea.getHeight() - 80) / 4, maxWaveForFit));
         trackWaveform_.setBounds(tArea.removeFromTop(waveH));
 
-        tArea.removeFromTop(8);
-        auto modeRow = tArea.removeFromTop(28);
-        modeLabel_.setBounds(modeRow.removeFromLeft(34));
+        tArea.removeFromTop(rowPad);
+        auto modeRow = tArea.removeFromTop(ctrlH);
+        modeLabel_.setBounds(modeRow.removeFromLeft(30));
+        tempoMatchBtn_.setBounds(modeRow.removeFromRight(62));
+        modeRow.removeFromRight(6);
         modeSeg_.setBounds(modeRow);
 
-        tArea.removeFromTop(6);
-        auto routeRow = tArea.removeFromTop(28);
+        tArea.removeFromTop(rowPad);
+        auto routeRow = tArea.removeFromTop(ctrlH);
         midiChLabel_.setBounds(routeRow.removeFromLeft(34));
-        midiChBox_.setBounds(routeRow.removeFromLeft(86));
+        const auto midiSlot = routeRow.removeFromLeft(102);
+        midiChBox_.setBounds(midiSlot);
+        midiOctaveLabel_.setBounds(midiSlot);
         routeRow.removeFromLeft(8);
         stepRateSeg_.setBounds(routeRow);
 
-        tArea.removeFromTop(6);
-        auto tuneRow = tArea.removeFromTop(28);
+        tArea.removeFromTop(rowPad);
+        auto tuneRow = tArea.removeFromTop(ctrlH);
         keyLabel_.setBounds(tuneRow.removeFromLeft(34));
         keyBox_.setBounds(tuneRow.removeFromLeft(86));
         tuneRow.removeFromLeft(8);
         rootLabel_.setBounds(tuneRow.removeFromLeft(42));
         rootBox_.setBounds(tuneRow);
 
-        tArea.removeFromTop(10);
+        tArea.removeFromTop(rowPad);
+        auto tuneModeRow = tArea.removeFromTop(ctrlH);
+        tuneModeLabel_.setBounds(tuneModeRow.removeFromLeft(34));
+        tuneModeSeg_.setBounds(tuneModeRow);
+
+        tArea.removeFromTop(6);
         const int colW = (tArea.getWidth() - 6) / 4;
-        const int availH = juce::jmax(198, tArea.getHeight());
-        const int rowH = juce::jlimit(64, 108, (availH - 12) / 3);
-        const int rowGap = juce::jlimit(4, 24, (availH - rowH * 3) / 2);
+        const int availH = juce::jmax(176, tArea.getHeight());
+        const int rowGap = juce::jlimit(2, 20, (availH - 192) / 6);
+        const int rowH = juce::jlimit(56, 108, (availH - rowGap * 2) / 3);
+        const int finalGap = juce::jlimit(2, 24, (availH - rowH * 3) / 2);
         for (size_t i = 0; i < trackKnobs_.size(); ++i) {
             const int col = static_cast<int>(i % 4);
             const int row = static_cast<int>(i / 4);
-            trackKnobs_[i]->setBounds(col * (colW + 2), tArea.getY() + row * (rowH + rowGap), colW, rowH);
+            trackKnobs_[i]->setBounds(col * (colW + 2), tArea.getY() + row * (rowH + finalGap), colW, rowH);
         }
     }
 

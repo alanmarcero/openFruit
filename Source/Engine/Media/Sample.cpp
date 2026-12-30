@@ -84,7 +84,8 @@ SamplePtr makeSample(std::string name,
                      std::string sourceLabel,
                      double sampleRate,
                      std::vector<std::vector<float>> channels,
-                     const ToneAnalysis* knownTone) {
+                     const ToneAnalysis* knownTone,
+                     double embeddedBpm) {
     if (channels.empty() || channels.front().empty()) {
         return {};
     }
@@ -96,13 +97,18 @@ SamplePtr makeSample(std::string name,
     sample->sampleRate = validRate ? sampleRate : 44100.0;
     sample->channels = std::move(channels);
 
+    const auto mono = analysisMono(sample->channels);
     if (knownTone != nullptr) {
         sample->tone = *knownTone;
     }
     if (knownTone == nullptr) {
-        const auto mono = analysisMono(sample->channels);
         sample->tone = analyzeTone(mono.data(), static_cast<int64_t>(mono.size()), sample->sampleRate);
     }
+    sample->pitchContour = analyzePitchContour(mono.data(), static_cast<int64_t>(mono.size()),
+                                               sample->sampleRate, sample->tone);
+    const std::string bpmLabel = sample->sourceLabel.empty() ? sample->name : sample->sourceLabel;
+    sample->detectedBpm = estimateLoopBpm(bpmLabel, mono.data(), static_cast<int64_t>(mono.size()),
+                                          sample->sampleRate, embeddedBpm);
 
     buildMipPyramid(*sample);
     sample->isLoaded = true;

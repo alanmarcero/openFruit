@@ -219,6 +219,30 @@ TEST_CASE("CC 121 clears runtime MIDI CC overrides", "[processor][midi]") {
     CHECK_FALSE(processor.midiCc().overrideFor(muteId).has_value());
 }
 
+TEST_CASE("MIDI Learn binds any openFruit parameter to CC 0-119 including sustain CC 64 and ignores CC 120-127", "[processor][midi-learn]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 128);
+    juce::AudioBuffer<float> audio(2, 128);
+
+    const auto volId = params::trackId(params::TrackParam::Volume, 0);
+    processor.midiCc().startLearn(volId);
+    REQUIRE(processor.midiCc().isLearning(volId));
+
+    // CC 123 (All Notes Off) must not hijack armed MIDI Learn.
+    juce::MidiBuffer stopMidi;
+    stopMidi.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 0);
+    processor.processBlock(audio, stopMidi);
+    CHECK(processor.midiCc().isLearning(volId));
+
+    // CC 64 (Sustain) is captured cleanly when learning instead of being swallowed.
+    juce::MidiBuffer learnMidi;
+    learnMidi.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+    processor.processBlock(audio, learnMidi);
+    CHECK_FALSE(processor.midiCc().isLearning());
+    CHECK(processor.midiCc().assignment(volId) == 64);
+    CHECK(processor.midiCc().flushHostNotification());
+}
+
 TEST_CASE("CC 120 hard-silences active voices immediately", "[processor][midi]") {
     OpenFruitAudioProcessor processor;
     processor.prepareToPlay(8000.0, 128);
@@ -349,6 +373,9 @@ TEST_CASE("Processor exposes 16 aux stereo buses and routes enabled track 16 exc
     auto* trackCountParam = processor.apvts().getParameter(params::kTrackCount);
     REQUIRE(trackCountParam != nullptr);
     trackCountParam->setValueNotifyingHost(trackCountParam->convertTo0to1(3.0f));
+    auto* routingParam = processor.apvts().getParameter(params::kMidiRouting);
+    REQUIRE(routingParam != nullptr);
+    routingParam->setValueNotifyingHost(1.0f); // Channels mode for track 16 MIDI channel 16
 
     processor.prepareToPlay(8000.0, 256);
     auto sample = engine::makeSample("aux", "aux.wav", 8000.0, { std::vector<float>(512, 0.7f) });
@@ -420,4 +447,70 @@ TEST_CASE("Track Mode parameter defaults to MIDI Input for all tracks and switch
     CHECK(processor.apvts().getParameter(modeId)->getCurrentValueAsText() == "Auto/Sequence");
     CHECK(renderNote() == 0.0f);
     CHECK(processor.engine().trackSettings(0).mode == engine::TrackMode::Sequence);
+}
+
+TEST_CASE("MIDI Routing defaults to Octaves, triggers tracks by octave, and switches to Channels", "[processor][midi][octaves]") {
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(8000.0, 256);
+    CHECK(processor.apvts().getParameter(params::kMidiRouting)->getCurrentValueAsText() == "Octaves");
+    CHECK(processor.engine().midiRouting() == engine::MidiRouting::Octaves);
+
+    auto loud = engine::makeSample("hit", "hit.wav", 8000.0, { std::vector<float>(1024, 0.7f) });
+    for (int t = 0; t < 4; ++t)
+        processor.engine().setSample(t, loud);
+
+    // Track 2 listens to Octave 2 (MIDI 48..59) on any channel.
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(7, 55, static_cast<juce::uint8>(127)), 0); // G2 on ch 7
+    processor.processBlock(audio, midi);
+    CHECK(processor.engine().trackLevel(1) > 0.2f);
+    CHECK(processor.engine().trackLevel(0) == 0.0f);
+
+    // Switching to Channels mode routes ch 2 to Track 2 regardless of octave.
+    processor.engine().panic();
+    processor.apvts().getParameter(params::kMidiRouting)->setValueNotifyingHost(1.0f);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(2, 60, static_cast<juce::uint8>(127)), 0);
+    processor.processBlock(audio, midi);
+    CHECK(processor.engine().midiRouting() == engine::MidiRouting::Channels);
+    CHECK(processor.engine().trackLevel(1) > 0.2f);
+}
+
+TEST_CASE("Processor auto-detects multi-note G-A-E loop for Transpose and keeps Tempo Match active through full pipeline", "[processor][midi][poly][tempo]") {
+    constexpr double sr = 48000.0;
+    constexpr double twoPi = 6.28318530717958647692;
+    constexpr int segFrames = 24000; // 0.5 s per note -> 120 BPM
+    std::vector<float> pcm(segFrames * 3, 0.0f);
+    const std::array<double, 3> notes { 392.0, 440.0, 329.6276 }; // G4, A4, E4
+    for (size_t seg = 0; seg < 3; ++seg) {
+        for (int i = 0; i < segFrames; ++i) {
+            pcm[seg * segFrames + static_cast<size_t>(i)] =
+                static_cast<float>(0.55 * std::sin(twoPi * notes[seg] * static_cast<double>(i) / sr));
+        }
+    }
+    auto loop = engine::makeSample("g_loop_120bpm", "g_loop_120bpm.wav", sr, { pcm });
+    REQUIRE(loop != nullptr);
+    REQUIRE(loop->pitchContour.isPolyphonic);
+    REQUIRE(std::abs(loop->detectedBpm - 120.0) < 0.1);
+
+    OpenFruitAudioProcessor processor;
+    processor.prepareToPlay(sr, 4096);
+    processor.loadSample(0, loop);
+
+    auto* rootParam = processor.apvts().getParameter(params::trackId(params::TrackParam::RootNote, 0));
+    auto* tempoParam = processor.apvts().getParameter(params::trackId(params::TrackParam::TempoMatch, 0));
+    REQUIRE(rootParam != nullptr);
+    REQUIRE(tempoParam != nullptr);
+    rootParam->setValueNotifyingHost(rootParam->convertTo0to1(67.0f)); // G4
+    tempoParam->setValueNotifyingHost(1.0f); // Tempo Match ON
+
+    // Trigger C3 in Octaves mode (-7 st -> C4, D4, A3) with host tempo 120 BPM.
+    juce::AudioBuffer<float> audio(2, 4096);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(127)), 0);
+    processor.processBlock(audio, midi);
+    CHECK(processor.engine().trackSettings(0).tuneMode == engine::TuneMode::Auto);
+    CHECK(processor.engine().trackSettings(0).tempoMatch);
+    CHECK(processor.engine().trackLevel(0) > 0.2f);
 }

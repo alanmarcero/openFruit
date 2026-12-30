@@ -144,6 +144,15 @@ TransportStrip::TransportStrip(OpenFruitAudioProcessor& processor, ParamRegistry
     tracksSeg_.onSelect = [this](int) { updateFromParameters(); };
     addAndMakeVisible(tracksSeg_);
 
+    midiRoutingSeg_.configure(
+        { "Octaves", "Channels" },
+        { "Octaves MIDI mode", "Channels MIDI mode" },
+        { "Octaves: each track listens to one MIDI octave on any channel (Track 1 = Oct 3, Track 2 = Oct 2, Track 3 = Oct 1, Track 4 = Oct 0, Track 5 = Oct 4...) and pitch-locks to the played note",
+          "Channels: each track listens across all octaves on its assigned MIDI channel (Ch 1-16)" });
+    midiRoutingSeg_.bindChoiceParameter(processor_, params::kMidiRouting, &registry_);
+    midiRoutingSeg_.onSelect = [this](int) { updateFromParameters(); };
+    addAndMakeVisible(midiRoutingSeg_);
+
     masterKnob_.bindParameter(processor_, params::kMasterVol, &registry_);
     outputKnob_.bindParameter(processor_, params::kOutputDb, &registry_);
     addAndMakeVisible(masterKnob_);
@@ -161,6 +170,7 @@ void TransportStrip::setPalette(const Palette& palette) {
     playBtn_.setPalette(palette);
     patternSeg_.setAccentColour(palette.accentPrimary);
     tracksSeg_.setAccentColour(palette.accentPrimary);
+    midiRoutingSeg_.setAccentColour(palette.accentPrimary);
     for (auto* knob : { &swingKnob_, &accentKnob_, &everyKnob_, &humanKnob_, &masterKnob_, &outputKnob_ }) {
         knob->setPalette(palette);
         knob->setAccentColour(palette.accentPrimary);
@@ -173,6 +183,8 @@ void TransportStrip::updateFromParameters() {
     const int page = juce::jlimit(0, engine::kNumPages - 1, juce::roundToInt(midiCc.valueFor(params::kPage)));
     const int countIdx = juce::jlimit(0, 3, juce::roundToInt(midiCc.valueFor(params::kTrackCount)));
     const int nextTrackCount = engine::kTrackCountChoices[static_cast<size_t>(countIdx)];
+    const int routingIdx = midiCc.valueFor(params::kMidiRouting) > 0.5f ? 1 : 0;
+    const auto nextMidiRouting = static_cast<engine::MidiRouting>(routingIdx);
     const bool song = midiCc.valueFor(params::kSongMode) > 0.5f;
     const float accentAmount = midiCc.valueFor(params::kAccentAmount);
 
@@ -209,6 +221,7 @@ void TransportStrip::updateFromParameters() {
     }
 
     tracksSeg_.setSelectedIndex(countIdx, juce::dontSendNotification);
+    midiRoutingSeg_.setSelectedIndex(routingIdx, juce::dontSendNotification);
     everyKnob_.setAlpha(accentAmount > 0.0f ? 1.0f : 0.45f);
 
     playBtn_.setTransportState(playing, armed);
@@ -246,14 +259,18 @@ void TransportStrip::updateFromParameters() {
 
     const bool pageChanged = nextShownPage != shownPage_ || nextPlayheadLive != playheadLive_;
     const bool countChanged = nextTrackCount != trackCount_;
+    const bool routingChanged = nextMidiRouting != midiRouting_;
     const bool songChanged = song != songMode_;
     shownPage_ = nextShownPage;
     playheadLive_ = nextPlayheadLive;
     trackCount_ = nextTrackCount;
+    midiRouting_ = nextMidiRouting;
     songMode_ = song;
 
     if (countChanged && onTrackCountChanged)
         onTrackCountChanged();
+    if (routingChanged && onMidiRoutingChanged)
+        onMidiRoutingChanged();
     if (pageChanged && onShownPageChanged)
         onShownPageChanged();
     if (songChanged && onSongModeChanged)
@@ -295,7 +312,7 @@ void TransportStrip::paint(juce::Graphics& g) {
     for (int x : dividerXs_)
         g.drawVerticalLine(x, 12.0f, static_cast<float>(getHeight() - 12));
 
-    const std::array<const char*, 5> groupNames { "PATTERN", "SONG", "GROOVE", "TRACKS", "GAIN" };
+    const std::array<const char*, 6> groupNames { "PATTERN", "SONG", "GROOVE", "TRACKS", "MIDI INPUT", "GAIN" };
     g.setFont(fonts_->label(11.5f).withExtraKerningFactor(0.08f));
     g.setColour(palette_.textDim);
     for (size_t i = 0; i < groupNames.size(); ++i)
@@ -304,15 +321,16 @@ void TransportStrip::paint(juce::Graphics& g) {
 
 void TransportStrip::resized() {
     const int width = getWidth();
-    const int extra = juce::jmax(0, width - 992);
-    const int halfGap = juce::jlimit(5, 18, 5 + extra / 22);
+    const int extra = juce::jmax(0, width - 1080);
+    const int halfGap = juce::jlimit(4, 16, 4 + extra / 28);
 
     int x = 10;
-    playBtn_.setBounds(x, (getHeight() - 52) / 2, 50, 52);
-    x += 50 + 8;
+    playBtn_.setBounds(x, (getHeight() - 52) / 2, 48, 52);
+    x += 48 + 8;
 
-    lcdBounds_ = juce::Rectangle<int>(x, (getHeight() - 54) / 2, 168, 54);
-    x += 168 + halfGap;
+    const int lcdW = juce::jlimit(150, 168, 150 + extra / 16);
+    lcdBounds_ = juce::Rectangle<int>(x, (getHeight() - 54) / 2, lcdW, 54);
+    x += lcdW + halfGap;
 
     dividerXs_[0] = x;
     x += halfGap;
@@ -324,22 +342,22 @@ void TransportStrip::resized() {
     const int knobY = 17;
     const int knobH = getHeight() - knobY - 2;
 
-    const int patternW = juce::jlimit(120, 144, 120 + extra / 14);
+    const int patternW = juce::jlimit(112, 140, 112 + extra / 16);
     groupLabelBounds_[0] = { x, headerY, patternW, headerH };
     patternSeg_.setBounds(x, ctrlY, patternW, ctrlH);
-    x += patternW + 6;
+    x += patternW + 5;
 
-    const int songW = juce::jlimit(54, 64, 54 + extra / 28);
-    const int followW = juce::jlimit(56, 66, 56 + extra / 28);
-    groupLabelBounds_[1] = { x, headerY, songW + 4 + followW, headerH };
+    const int songW = juce::jlimit(48, 60, 48 + extra / 28);
+    const int followW = juce::jlimit(52, 64, 52 + extra / 28);
+    groupLabelBounds_[1] = { x, headerY, songW + 3 + followW, headerH };
     songToggle_.setBounds(x, ctrlY, songW, ctrlH);
-    followToggle_.setBounds(x + songW + 4, ctrlY, followW, ctrlH);
-    x += songW + 4 + followW + halfGap;
+    followToggle_.setBounds(x + songW + 3, ctrlY, followW, ctrlH);
+    x += songW + 3 + followW + halfGap;
 
     dividerXs_[1] = x;
     x += halfGap;
 
-    const int grooveKnobW = juce::jlimit(56, 72, 56 + extra / 16);
+    const int grooveKnobW = juce::jlimit(52, 70, 52 + extra / 18);
     groupLabelBounds_[2] = { x, headerY, grooveKnobW * 4 + 6, headerH };
     swingKnob_.setBounds(x, knobY, grooveKnobW, knobH);
     accentKnob_.setBounds(x + grooveKnobW + 2, knobY, grooveKnobW, knobH);
@@ -350,16 +368,21 @@ void TransportStrip::resized() {
     dividerXs_[2] = x;
     x += halfGap;
 
-    const int tracksW = juce::jlimit(116, 140, 116 + extra / 14);
+    const int tracksW = juce::jlimit(106, 132, 106 + extra / 18);
     groupLabelBounds_[3] = { x, headerY, tracksW, headerH };
     tracksSeg_.setBounds(x, ctrlY, tracksW, ctrlH);
-    x += tracksW + halfGap;
+    x += tracksW + 6;
+
+    const int midiRoutingW = juce::jlimit(132, 156, 132 + extra / 18);
+    groupLabelBounds_[4] = { x, headerY, midiRoutingW, headerH };
+    midiRoutingSeg_.setBounds(x, ctrlY, midiRoutingW, ctrlH);
+    x += midiRoutingW + halfGap;
 
     dividerXs_[3] = x;
     x += halfGap;
 
-    const int masterKnobW = juce::jlimit(58, 76, (width - x - 14) / 2);
-    groupLabelBounds_[4] = { x, headerY, masterKnobW * 2 + 4, headerH };
+    const int masterKnobW = juce::jlimit(56, 74, (width - x - 12) / 2);
+    groupLabelBounds_[5] = { x, headerY, masterKnobW * 2 + 4, headerH };
     masterKnob_.setBounds(x, knobY, masterKnobW, knobH);
     outputKnob_.setBounds(x + masterKnobW + 4, knobY, masterKnobW, knobH);
 }

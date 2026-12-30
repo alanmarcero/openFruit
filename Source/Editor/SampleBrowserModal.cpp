@@ -199,7 +199,21 @@ SampleBrowserModal::SampleBrowserModal(int targetTrackIdx, OpenFruitAudioProcess
     const int midiCh = juce::jlimit(
         1, 16,
         juce::roundToInt(processor_.midiCc().valueFor(params::trackId(params::TrackParam::MidiChannel, targetTrackIdx_))));
-    midiHintLabel_.setText("MIDI channel " + juce::String(midiCh) + " plays the selected sample in the mix.",
+    const bool isChannels = processor_.midiCc().valueFor(params::kMidiRouting) > 0.5f;
+    juce::String midiHint = "MIDI channel " + juce::String(midiCh) + " plays the selected sample in the mix.";
+    if (!isChannels) {
+        const int assignedOctave = engine::kTrackMidiOctaves[static_cast<size_t>(targetTrackIdx_)];
+        if (assignedOctave != engine::kNoMidiOctave) {
+            const juce::String topNote = assignedOctave == 8 ? "G8" : ("B" + juce::String(assignedOctave));
+            midiHint = "MIDI Octave " + juce::String(assignedOctave) + " (C" + juce::String(assignedOctave)
+                + "-" + topNote + ") plays the selected sample in the mix.";
+        }
+        if (assignedOctave == engine::kNoMidiOctave) {
+            midiHint = "No MIDI octave assigned to Track " + juce::String(targetTrackIdx_ + 1)
+                + "; switch MIDI INPUT to Channels for tracks 12-16.";
+        }
+    }
+    midiHintLabel_.setText(midiHint,
                            juce::dontSendNotification);
     midiHintLabel_.setFont(fonts_->body(12.0f));
     addAndMakeVisible(midiHintLabel_);

@@ -79,6 +79,8 @@ public:
     // the next process() call (the processor also syncs them while restoring state).
     void setTrackCount(int count) noexcept; // 4, 8, 12 or 16 (other values snap to the nearest)
     [[nodiscard]] int trackCount() const noexcept; // [any]
+    void setMidiRouting(MidiRouting routing) noexcept;
+    [[nodiscard]] MidiRouting midiRouting() const noexcept; // [any]
     void setActivePage(Page page) noexcept;
     [[nodiscard]] Page activePage() const noexcept; // [any]
     void setGroove(const GrooveSettings& groove) noexcept;

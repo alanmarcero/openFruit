@@ -16,6 +16,7 @@ inline constexpr const char* kSwing = "swing";
 inline constexpr const char* kAccentAmount = "accent_amount";
 inline constexpr const char* kAccentEvery = "accent_every";
 inline constexpr const char* kHumanize = "humanize";
+inline constexpr const char* kMidiRouting = "midi_routing";
 
 enum class TrackParam {
     MidiChannel, // track_midi_ch_<i>   Int 1..16, default i+1
@@ -34,9 +35,11 @@ enum class TrackParam {
     Decay,       // track_decay_<i>     0..10 s
     Sustain,     // track_sustain_<i>   0..100 %
     Release,     // track_release_<i>   0..20 s
-    TargetKey,   // track_key_<i>       Choice Off, C..B
-    RootNote,    // track_root_<i>      Int -1 (Auto)..127
-    Mode         // track_mode_<i>      Choice Auto/Sequence, MIDI Input
+    TargetKey,   // track_key_<i>          Choice Off, C..B
+    RootNote,    // track_root_<i>         Int -1 (Auto)..127
+    Mode,        // track_mode_<i>         Choice Auto/Sequence, MIDI Input
+    TempoMatch,  // track_tempo_match_<i>  Bool Off/On (time-stretch loop to DAW BPM)
+    TuneMode     // track_tune_mode_<i>    Choice Auto, Pitch Lock, Transpose
 };
 
 enum class SectionParam {

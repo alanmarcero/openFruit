@@ -13,6 +13,7 @@ struct DecodedAudio {
     double sampleRate = 44100.0;
     std::vector<std::vector<float>> channels;
     int64_t totalFrames = 0; // full file length, even when only maxFrames were decoded
+    double embeddedBpm = 0.0; // BPM read from WAV acid chunk when present, else 0
 };
 
 // Case-insensitive extension whitelist: wav bwf aif aiff aifc mp3 flac ogg oga m4a aac mp4 m4r

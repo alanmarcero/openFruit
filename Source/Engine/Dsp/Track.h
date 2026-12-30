@@ -18,7 +18,8 @@ public:
                       VoiceSettings voiceSettings,
                       double pitchBendRatio) noexcept;
 
-    void render(float* leftOut, float* rightOut, int numFrames, const TrackSettings& settings) noexcept;
+    void render(float* leftOut, float* rightOut, int numFrames, const TrackSettings& settings,
+                double hostBpm = 120.0) noexcept;
 
     void stopAll() noexcept;
     void chokeAll() noexcept; // short fade-out of every playing voice

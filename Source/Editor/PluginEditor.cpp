@@ -92,6 +92,11 @@ OpenFruitAudioProcessorEditor::OpenFruitAudioProcessorEditor(OpenFruitAudioProce
             selectTrack(count - 1);
         inspectorPanel_.setTarget(selectedTrack_, transportStrip_.shownPage(), selectedStep_, count);
     };
+    transportStrip_.onMidiRoutingChanged = [this] {
+        channelRack_.updateFromEngine();
+        channelRack_.repaint();
+        inspectorPanel_.refreshFromState();
+    };
     transportStrip_.onShownPageChanged = [this] {
         const auto page = transportStrip_.shownPage();
         const bool live = transportStrip_.playheadLive();
@@ -513,6 +518,12 @@ void OpenFruitAudioProcessorEditor::toggleExtendedSettings() {
 void OpenFruitAudioProcessorEditor::updateHoverInfo() {
     if (!hoverInfoBar_.isVisible())
         return;
+
+    if (processor_.midiCc().isLearning()) {
+        hoverInfoBar_.setInfo(processor_.midiCc().learningDisplayName(), {}, -1, false, true,
+                              "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        return;
+    }
 
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
     if (under == nullptr || !isParentOf(under)) {

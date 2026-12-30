@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.4.0
+
+- Rebuilt pitch and MIDI tuning with per-track `TUNE` modes (`Auto`, `Lock`, `Shift`, `track_tune_mode_<n>` parameters):
+  - `Auto` inspects each sample's harmonicity, pitch stability, and polyphony on load—choosing monophonic `Pitch Lock` for single-note tonal samples and polyphonic `Transpose` for chords, multi-note melody loops, and unpitched percussion.
+  - `Lock` tracks frame-by-frame pitch contours to pull drifting/detuned notes onto exact target pitches without changing duration, paired with an adaptive harmonic comb filter scaled by measured off-harmonic energy (rolled off above 1 kHz for clean cymbals/hats) and full unaltered transparent bypass when already cleanly in tune on the natural root.
+  - `Shift` transposes chords and multi-note melodic loops uniformly (for example, `G -> A -> E` played on `C` becomes `C -> D -> A`) with transient-locked stereo WSOLA while preserving duration and simultaneous Tempo Match.
+- Added `MIDI INPUT` routing mode (`Octaves` / `Channels`, `midi_routing` parameter) beside `TRACKS` in the transport strip, defaulting to `Octaves`: Track 1 listens to Octave 3 (`C3-B3`), Track 2 to Octave 2 (`C2-B2`), Track 3 to Octave 1 (`C1-B1`), Track 4 to Octave 0 (`C0-B0`), Track 5 to Octave 4 (`C4-B4`), continuing through Oct 8, Oct -1, and Oct -2 on any channel. Each track plays monotonically across its octave with its natural pitch class (`Nat` badge on the waveform, or `C` for atonal samples) playing unaltered, lower keys tuning down, and higher keys tuning up. `Channels` mode restores per-track MIDI channel routing (Ch 1-16).
+- Added per-track `Tempo Match` (`T` toggle on each track row, `Tempo` button in the Track inspector, `track_tempo_match_<n>` parameters) with transient-barrier anti-flamming WSOLA, live DAW tempo tracking, and clickless mid-playback engagement, detecting loop tempo from filename BPM tags, WAV `acid` chunks (float tempo and beat count), FLAC/MP3/Ogg metadata, and bar-aligned duration + reverb-tail onset periodicity.
+- Added interactive right-click `MIDI Learn` and `MIDI Unlearn` with a live learning banner and status readout across all automatable controls.
+
 ## v2.3.2
 
 - Add portable C-locale floating-point TSV parsing in `ToneCache` on Apple `libc++` and publish cross-platform Windows, macOS Universal, and Linux release archives.

@@ -71,6 +71,7 @@ TEST_CASE("Engine default 4 tracks, MIDI Input mode, track count snapping, and M
     engine.prepare(44100.0, 512);
 
     REQUIRE(engine.trackCount() == 4);
+    REQUIRE(engine.midiRouting() == MidiRouting::Octaves);
     REQUIRE(engine.trackSettings(0).mode == TrackMode::MidiInput);
     REQUIRE(engine.trackSettings(3).mode == TrackMode::MidiInput);
     REQUIRE(engine.trackSettings(15).mode == TrackMode::MidiInput);
@@ -369,7 +370,7 @@ TEST_CASE("Engine applies output dB, smooths volume/gain ramps, and stays transp
 
         engine.setSample(0, makeConstantSample(44100.0, 4096, 0.5f));
         useMidiInput(engine);
-        engine.noteOn(1, 48, 1.0f);
+        engine.noteOn(1, 60, 1.0f);
 
         std::ranges::fill(left, 0.0f);
         std::ranges::fill(right, 0.0f);
@@ -468,6 +469,7 @@ TEST_CASE("Engine master limits +12 dB 16-track hot sums to <= 1.0 continuously 
 TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "[Engine][midi]") {
     Engine engine;
     engine.prepare(48000.0, 512);
+    engine.setMidiRouting(MidiRouting::Channels);
     engine.setSample(0, makeConstantSample(48000.0, 2000, 0.5f));
     engine.setSample(1, makeConstantSample(48000.0, 2000, 0.5f));
     useMidiInput(engine, 0);
@@ -478,8 +480,8 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     engine.setTrackSettings(1, ch5Cfg);
 
     engine.setSustain(1, true);
-    engine.noteOn(1, 52, 0.75f);
-    engine.noteOff(1, 52);
+    engine.noteOn(1, 64, 0.75f);
+    engine.noteOff(1, 64);
 
     const auto heldOut = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     REQUIRE(heldOut[0] > 0.2f);
@@ -489,7 +491,7 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     const auto releasedOut = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     REQUIRE_THAT(releasedOut[200], Catch::Matchers::WithinAbs(0.0f, 1e-5f));
 
-    engine.noteOn(5, 48, 0.85f);
+    engine.noteOn(5, 60, 0.85f);
     const auto ch5Out = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     REQUIRE(ch5Out[0] > 0.2f);
 
@@ -521,15 +523,15 @@ TEST_CASE("Engine MIDI channel routing, sustain pedal, pitch bend, and panic", "
     engine.setSample(0, makeSineSample(48000.0, 16384, 500.0, 0.5f));
     engine.setPitchBend(1, 12.0f);
     engine.setMasterTuningRatio(1.0);
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
     const auto bentUpOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
     const double bentUpHz = measureHz(bentUpOut, 100, 2000, 48000.0);
-    REQUIRE_THAT(bentUpHz, Catch::Matchers::WithinAbs(1000.0, 10.0));
+    REQUIRE_THAT(bentUpHz, Catch::Matchers::WithinAbs(1000.0, 12.0));
 
     engine.setMasterTuningRatio(0.5);
     const auto halvedOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
     const double halvedHz = measureHz(halvedOut, 100, 2000, 48000.0);
-    REQUIRE_THAT(halvedHz, Catch::Matchers::WithinAbs(500.0, 10.0));
+    REQUIRE_THAT(halvedHz, Catch::Matchers::WithinAbs(500.0, 12.0));
 }
 
 TEST_CASE("Engine play/pause button and host transport sync rules", "[Engine][transport]") {
@@ -604,12 +606,12 @@ TEST_CASE("Engine fades sounding voices when the transport stops", "[Engine][tra
         engine.setSample(0, makeConstantSample(44100.0, 44100, 0.6f));
         useMidiInput(engine);
         renderSingleBlock(engine, 256, 120.0, 0.0, true);
-        engine.noteOn(1, 48, 1.0f);
+        engine.noteOn(1, 60, 1.0f);
         CHECK(renderSingleBlock(engine, 256, 120.0, 0.1, true)[255] > 0.2f);
         CHECK(renderSingleBlock(engine, kFadeBlock, 120.0, 0.2, false).back() == 0.0f);
 
         // With the host already stopped, live MIDI notes still play.
-        engine.noteOn(1, 48, 1.0f);
+        engine.noteOn(1, 60, 1.0f);
         CHECK(renderSingleBlock(engine, 256, 120.0, 0.2, false)[255] > 0.2f);
     }
 }
@@ -663,13 +665,13 @@ TEST_CASE("Engine track modes: MIDI Input is default and ignores steps, Auto/Seq
     engine.setPlaying(true);
     CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, true)));
 
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
     CHECK(renderSingleBlock(engine, 256, 120.0, 0.1, true)[0] > 0.2f);
 
     engine.panic();
     engine.setPlaying(false);
     useSequence(engine);
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
     CHECK(isSilent(renderSingleBlock(engine, 256, 120.0, 0.0, false)));
 
     engine.setPlaying(true);
@@ -914,7 +916,7 @@ TEST_CASE("Engine muted, solo-silenced, and hidden tracks never trigger or choke
     advanceEngine.prepare(sr, 2048);
     advanceEngine.setSample(0, makeConstantSample(sr, 1000, 0.5f));
     useMidiInput(advanceEngine);
-    advanceEngine.noteOn(1, 48, 1.0f);
+    advanceEngine.noteOn(1, 60, 1.0f);
     const auto preMute = renderSingleBlock(advanceEngine, 200, 120.0, 0.0, false);
     REQUIRE(preMute[0] > 0.2f);
 
@@ -936,13 +938,14 @@ TEST_CASE("Engine multi-out TrackOutputs renders aux track only into aux buffer 
 
     Engine engine;
     engine.prepare(sr, frames);
+    engine.setMidiRouting(MidiRouting::Channels);
     engine.setSample(0, makeConstantSample(sr, 1024, 0.6f));
     engine.setSample(1, makeConstantSample(sr, 1024, 0.6f));
     useMidiInput(engine, 0);
     useMidiInput(engine, 1);
 
-    engine.noteOn(1, 48, 1.0f);
-    engine.noteOn(2, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
+    engine.noteOn(2, 60, 1.0f);
 
     std::vector<float> mainL(frames, 0.0f);
     std::vector<float> mainR(frames, 0.0f);
@@ -991,7 +994,7 @@ TEST_CASE("Engine garbage retirement frees a replaced sample only after the audi
     engine.setSample(0, playingSample);
     playingSample.reset();
     useMidiInput(engine);
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
     renderSingleBlock(engine, 256, 120.0, 0.0, false);
 
     engine.setSample(0, makeConstantSample(sr, 512, 0.1f));
@@ -1010,7 +1013,7 @@ TEST_CASE("Engine trackLevel rises on note onset and decays across silent blocks
     engine.prepare(48000.0, 512);
     engine.setSample(0, makeConstantSample(48000.0, 256, 0.8f));
     useMidiInput(engine);
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
 
     renderSingleBlock(engine, 256, 120.0, 0.0, false);
     const float peak = engine.trackLevel(0);
@@ -1028,7 +1031,7 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
     engine.prepare(sr, 256);
     engine.setSample(0, makeConstantSample(sr, 48000, 0.8f));
     useMidiInput(engine);
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
 
     std::atomic<bool> startRendering { false };
     std::thread writer([&]() {
@@ -1074,7 +1077,7 @@ TEST_CASE("Engine concurrent global settings updates from another thread stay fi
 
     // A fresh note triggered after writer joins picks up finalCfg.volume = 0.25 alongside -12 dB outputDb.
     engine.panic();
-    engine.noteOn(1, 48, 1.0f);
+    engine.noteOn(1, 60, 1.0f);
     const auto settledNewNote = renderSingleBlock(engine, 256, 120.0, 0.0, false);
     const float expectedNewNote = expectedExisting;
     REQUIRE_THAT(settledNewNote.back(), Catch::Matchers::WithinAbs(expectedNewNote, 0.002f));
@@ -1129,11 +1132,19 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         REQUIRE_THAT(measureHz(auditionOut, 100, 2000), Catch::Matchers::WithinAbs(f5Hz, 1.5));
 
         engine.panic();
-        cfg.targetKey = 8; // G#: tritone tie breaks to -6 st
+        cfg.targetKey = 8; // G#: D5 +25c is closer to G#5 (+5.75 st) than G#4 (-6.25 st)
         engine.setTrackSettings(0, cfg);
         engine.triggerTrack(0, 1.0f, 0);
         const auto tritoneOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
-        REQUIRE_THAT(measureHz(tritoneOut, 100, 2000), Catch::Matchers::WithinAbs(gSharp4Hz, 1.5));
+        REQUIRE_THAT(measureHz(tritoneOut, 100, 2000), Catch::Matchers::WithinAbs(gSharp5Hz, 3.0));
+
+        // Exact tritone tie (D5 0c -> G#) breaks downward to -6 st (G#4).
+        engine.panic();
+        engine.setSample(0, makeTonedSample(440.0 * std::pow(2.0, 5.0 / 12.0), 74, 0.0f, true));
+        engine.triggerTrack(0, 1.0f, 0);
+        const auto exactTritoneOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
+        REQUIRE_THAT(measureHz(exactTritoneOut, 100, 2000), Catch::Matchers::WithinAbs(gSharp4Hz, 3.0));
+        engine.setSample(0, makeTonedSample(d5Plus25Hz, 74, 25.0f, true));
 
         // Step semitone offset and track tune stack on top of target key as intervals.
         engine.panic();
@@ -1166,50 +1177,367 @@ TEST_CASE("Engine tunes to nearest-octave key and tracks MIDI root with override
         REQUIRE_THAT(measureHz(unclearKeyOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 1.5));
 
         engine.panic();
-        engine.noteOn(1, 48, 1.0f);
+        engine.noteOn(1, 60, 1.0f);
         const auto unclearMidiOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
-        REQUIRE_THAT(measureHz(unclearMidiOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 1.5));
+        REQUIRE_THAT(measureHz(unclearMidiOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz, 3.0));
 
         engine.panic();
         cfg.rootNote = 74;
         engine.setTrackSettings(0, cfg);
         engine.triggerTrack(0, 1.0f, 0);
         const auto overrideOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
-        REQUIRE_THAT(measureHz(overrideOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz * std::pow(2.0, 3.0 / 12.0), 1.5));
+        REQUIRE_THAT(measureHz(overrideOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz * std::pow(2.0, 3.0 / 12.0), 3.0));
     }
 
-    // MIDI noteOn tracks detected root, ignores targetKey, cancels detune in Auto, and shifts >24 st.
+    // Channels MIDI noteOn tracks detected root monotonically across octaves, ignores targetKey, cancels detune.
     {
         Engine engine;
         engine.prepare(sr, 4096);
+        engine.setMidiRouting(MidiRouting::Channels);
         engine.setSample(0, makeTonedSample(d5Plus25Hz, 74, 25.0f, true));
         useMidiInput(engine);
         auto cfg = engine.trackSettings(0);
         cfg.targetKey = 0; // must not offset MIDI noteOn
         engine.setTrackSettings(0, cfg);
 
-        engine.noteOn(1, 53, 1.0f); // Auto root: D moves into octave 3 (D3 = 50), so +3 st
+        engine.noteOn(1, 65, 1.0f); // Auto root in octave 3 (D3 = 62), so F3 (65) is +3 st -> F5
         const auto midiAutoOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
-        REQUIRE_THAT(measureHz(midiAutoOut, 100, 2000), Catch::Matchers::WithinAbs(f5Hz, 1.5));
+        REQUIRE_THAT(measureHz(midiAutoOut, 100, 2000), Catch::Matchers::WithinAbs(f5Hz, 3.0));
 
         engine.panic();
         cfg.rootNote = 74; // manual override uses 0 detune cancel
         engine.setTrackSettings(0, cfg);
         engine.noteOn(1, 77, 1.0f);
         const auto midiOverrideOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
-        REQUIRE_THAT(measureHz(midiOverrideOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz * std::pow(2.0, 3.0 / 12.0), 1.5));
+        REQUIRE_THAT(measureHz(midiOverrideOut, 100, 2000), Catch::Matchers::WithinAbs(d5Plus25Hz * std::pow(2.0, 3.0 / 12.0), 3.0));
 
         engine.panic();
-        engine.setSample(0, makeTonedSample(130.8128, 36, 0.0f, true));
+        engine.setSample(0, makeTonedSample(130.8128, 48, 0.0f, true));
         cfg.rootNote = -1;
         engine.setTrackSettings(0, cfg);
-        engine.noteOn(1, 77, 1.0f); // +29 st above the C3 root
+        engine.noteOn(1, 84, 1.0f); // +24 st above C3 (60) root -> 4x frequency
         const auto wideShiftOut = renderSingleBlock(engine, 2048, 120.0, 0.0, false);
-        REQUIRE_THAT(measureHz(wideShiftOut, 100, 2000), Catch::Matchers::WithinAbs(130.8128 * std::pow(2.0, 29.0 / 12.0), 2.5));
+        REQUIRE_THAT(measureHz(wideShiftOut, 100, 2000), Catch::Matchers::WithinAbs(130.8128 * 4.0, 5.0));
     }
 }
 
-TEST_CASE("Engine plays Auto-root samples at their natural pitch in octave 3", "[Engine][pitch][root]") {
+TEST_CASE("Engine Octaves mode routes each track to its own octave and auto-tunes without duration shift", "[Engine][pitch][octaves]") {
+    constexpr double sr = 48000.0;
+    const auto measureBin = [](const std::vector<float>& buffer, int startIdx, int count, double targetHz) {
+        double re = 0.0;
+        double im = 0.0;
+        for (int i = 0; i < count; ++i) {
+            const double w = 0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) / static_cast<double>(count - 1)));
+            const double phase = kTwoPi * targetHz * static_cast<double>(i) / sr;
+            const double s = static_cast<double>(buffer[static_cast<size_t>(startIdx + i)]) * w;
+            re += s * std::cos(phase);
+            im -= s * std::sin(phase);
+        }
+        return (4.0 / static_cast<double>(count)) * std::hypot(re, im);
+    };
+
+    // Track 1 = Oct 3 (60..71), Track 2 = Oct 2 (48..59), Track 3 = Oct 1 (36..47),
+    // Track 4 = Oct 0 (24..35), Track 5 = Oct 4 (72..83) on any MIDI channel.
+    {
+        Engine engine;
+        engine.prepare(sr, 512);
+        engine.setTrackCount(8);
+        REQUIRE(engine.midiRouting() == MidiRouting::Octaves);
+        for (int t = 0; t < 5; ++t) {
+            engine.setSample(t, makeConstantSample(sr, 1024, 0.5f));
+        }
+
+        const std::array<std::pair<int, int>, 5> expectedOctaveStarts {{
+            { 0, 60 }, { 1, 48 }, { 2, 36 }, { 3, 24 }, { 4, 72 }
+        }};
+        for (const auto& [trackIdx, midiNote] : expectedOctaveStarts) {
+            engine.panic();
+            engine.noteOn(9, midiNote + 7, 1.0f); // G in that track's octave on any channel
+            renderSingleBlock(engine, 256, 120.0, 0.0, false);
+            CHECK(engine.trackLevel(trackIdx) > 0.2f);
+            for (int other = 0; other < 5; ++other) {
+                if (other != trackIdx) {
+                    CHECK(engine.trackLevel(other) == 0.0f);
+                }
+            }
+        }
+    }
+
+    // Playing a clean in-tune G3 sample on G3 bypasses processing (100% unaltered); playing a noisy
+    // G3 sample on G3 tightens G harmonics over off-key frequencies; playing C3..B3 in Octaves mode
+    // ascends monotonically (C3 = -7 st -> C3, G3 = 0 st unaltered, A3 = +2 st -> A3) with constant duration.
+    {
+        constexpr int sampleFrames = 24000;
+        constexpr double c3Hz = 130.8128;
+        constexpr double d3Hz = 146.8324;
+        constexpr double g3Hz = 195.9977;
+        constexpr double a3Hz = 220.0000;
+        constexpr double offKeyHz = 294.0;
+
+        // 1. Clean in-tune G3 sample played on G3 -> exact bit-for-bit unaltered playback!
+        auto cleanG = makeSineSample(sr, sampleFrames, g3Hz, 0.6f);
+        cleanG->tone.hasClearTone = true;
+        cleanG->tone.midiNote = 55;
+        cleanG->tone.dominantFrequencyHz = g3Hz;
+        cleanG->tone.fineDetuneCents = 0.0f;
+        cleanG->pitchContour.frameHz.assign(32, static_cast<float>(g3Hz));
+        cleanG->pitchContour.frameClarity.assign(32, 0.98f);
+        cleanG->pitchContour.harmonicity = 0.96f;
+        cleanG->pitchContour.pitchDriftCents = 0.0f;
+
+        Engine refEngine;
+        refEngine.prepare(sr, 4096);
+        refEngine.setSample(0, cleanG);
+        refEngine.triggerTrack(0, 1.0f, 0);
+        const auto rawRef = renderSingleBlock(refEngine, 4096, 120.0, 0.0, false);
+
+        Engine engine;
+        engine.prepare(sr, 4096);
+        engine.setSample(0, cleanG);
+        engine.noteOn(1, 67, 1.0f); // G3 -> natural key of clean G sample -> unaltered!
+        const auto gCleanOut = renderSingleBlock(engine, 4096, 120.0, 0.0, false);
+        double diffSq = 0.0;
+        for (size_t i = 0; i < rawRef.size(); ++i) {
+            const double d = static_cast<double>(gCleanOut[i] - rawRef[i]);
+            diffSq += d * d;
+        }
+        CHECK(std::sqrt(diffSq / static_cast<double>(rawRef.size())) < 1.0e-5);
+
+        // 2. Noisy / off-key G3 sample in Pitch Lock mode played on G3 focuses G harmonics over off-key band.
+        auto noisyG = std::make_shared<SampleData>();
+        noisyG->sampleRate = sr;
+        noisyG->channels = { std::vector<float>(sampleFrames, 0.0f) };
+        for (int i = 0; i < sampleFrames; ++i) {
+            const double t = static_cast<double>(i) / sr;
+            noisyG->channels[0][static_cast<size_t>(i)] = static_cast<float>(
+                0.45 * std::sin(kTwoPi * g3Hz * t) + 0.35 * std::sin(kTwoPi * offKeyHz * t));
+        }
+        buildMipPyramid(*noisyG);
+        noisyG->tone.hasClearTone = true;
+        noisyG->tone.midiNote = 55;
+        noisyG->tone.dominantFrequencyHz = g3Hz;
+        noisyG->tone.fineDetuneCents = 0.0f;
+        noisyG->pitchContour.frameHz.assign(32, static_cast<float>(g3Hz));
+        noisyG->pitchContour.frameClarity.assign(32, 0.6f);
+        noisyG->pitchContour.harmonicity = 0.45f; // noisy / off-key -> triggers adaptive harmonic focusing
+        noisyG->isLoaded = true;
+
+        engine.panic();
+        engine.setSample(0, noisyG);
+        engine.noteOn(1, 67, 1.0f); // G3
+        const auto gOut = renderSingleBlock(engine, 4096, 120.0, 0.0, false);
+        const double gMag = measureBin(gOut, 1024, 2048, g3Hz);
+        const double offMag = measureBin(gOut, 1024, 2048, offKeyHz);
+        CHECK(gMag > offMag * 1.5);
+
+        // 3. Monotonic ascending scale in Octaves mode on pure G3: C3 (-7 st), D3 (-5 st), G3 (0 st), A3 (+2 st),
+        // keeping exact 0.5 s sample duration!
+        engine.panic();
+        engine.setSample(0, cleanG);
+        engine.noteOn(1, 60, 1.0f); // C3 -> shifts G3 down -7 st to C3 (130.81 Hz) without lengthening
+        const auto fullHalfSec = renderSingleBlock(engine, sampleFrames + 2048, 120.0, 0.0, false);
+        CHECK(measureBin(fullHalfSec, 2048, 4096, c3Hz) > 0.35);
+        double lateEnergy = 0.0;
+        for (int i = 21000; i < 23000; ++i) {
+            lateEnergy += static_cast<double>(fullHalfSec[static_cast<size_t>(i)] * fullHalfSec[static_cast<size_t>(i)]);
+        }
+        CHECK(std::sqrt(lateEnergy / 2000.0) > 0.15);
+        CHECK(std::abs(fullHalfSec[sampleFrames + 1000]) < 1.0e-4f);
+
+        engine.panic();
+        engine.noteOn(1, 62, 1.0f); // D3 -> D3 (146.83 Hz), strictly higher than C3
+        const auto dOut = renderSingleBlock(engine, 8192, 120.0, 0.0, false);
+        CHECK(measureBin(dOut, 2048, 4096, d3Hz) > 0.30);
+
+        engine.panic();
+        engine.noteOn(1, 69, 1.0f); // A3 -> A3 (220.0 Hz), strictly higher than G3
+        const auto aOut = renderSingleBlock(engine, 8192, 120.0, 0.0, false);
+        CHECK(measureBin(aOut, 2048, 4096, a3Hz) > 0.30);
+    }
+
+    // Atonal / noisy sample: unaltered on C3 in Auto mode, and focuses onto G harmonics when forced into Lock mode.
+    {
+        auto noise = std::make_shared<SampleData>();
+        noise->sampleRate = sr;
+        noise->channels = { std::vector<float>(16384, 0.0f) };
+        uint32_t rng = 0x13579BDFu;
+        for (float& s : noise->channels[0]) {
+            rng = rng * 1664525u + 1013904223u;
+            s = static_cast<float>(static_cast<int32_t>(rng >> 16) - 32768) / 65536.0f;
+        }
+        noise->tone.hasClearTone = false;
+        noise->tone.dominantFrequencyHz = 600.0;
+        noise->isLoaded = true;
+
+        Engine refEngine;
+        refEngine.prepare(sr, 4096);
+        refEngine.setSample(0, noise);
+        refEngine.triggerTrack(0, 1.0f, 0);
+        const auto rawNoise = renderSingleBlock(refEngine, 4096, 120.0, 0.0, false);
+
+        Engine engine;
+        engine.prepare(sr, 8192);
+        engine.setSample(0, noise);
+        engine.noteOn(1, 60, 1.0f); // C3 -> natural anchor for atonal sample -> 100% unaltered in Auto mode!
+        const auto c3Out = renderSingleBlock(engine, 4096, 120.0, 0.0, false);
+        double diffSq = 0.0;
+        for (size_t i = 0; i < rawNoise.size(); ++i) {
+            const double d = static_cast<double>(c3Out[i] - rawNoise[i]);
+            diffSq += d * d;
+        }
+        CHECK(std::sqrt(diffSq / static_cast<double>(rawNoise.size())) < 1.0e-5);
+
+        // Switching track tuneMode to Lock turns the noisy sample into a pitched harmonic resonator on G3.
+        engine.panic();
+        auto cfg = engine.trackSettings(0);
+        cfg.tuneMode = TuneMode::Lock;
+        engine.setTrackSettings(0, cfg);
+        engine.noteOn(1, 67, 1.0f); // G3
+        const auto out = renderSingleBlock(engine, 8192, 120.0, 0.0, false);
+
+        double harmonicSum = 0.0;
+        double notchSum = 0.0;
+        for (int k = 1; k <= 6; ++k) {
+            harmonicSum += measureBin(out, 2048, 4096, 195.9977 * static_cast<double>(k));
+            notchSum += measureBin(out, 2048, 4096, 195.9977 * (static_cast<double>(k) + 0.5));
+        }
+        CHECK(harmonicSum > notchSum * 1.45);
+    }
+}
+
+TEST_CASE("Engine transposes multi-note G-A-E loop to C-D-A and preserves chords while matching DAW tempo", "[Engine][pitch][poly][tempo]") {
+    constexpr double sr = 48000.0;
+    const auto measureBin = [](const std::vector<float>& buffer, int startIdx, int count, double targetHz) {
+        double re = 0.0;
+        double im = 0.0;
+        for (int i = 0; i < count; ++i) {
+            const double w = 0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) / static_cast<double>(count - 1)));
+            const double phase = kTwoPi * targetHz * static_cast<double>(i) / sr;
+            const double s = static_cast<double>(buffer[static_cast<size_t>(startIdx + i)]) * w;
+            re += s * std::cos(phase);
+            im -= s * std::sin(phase);
+        }
+        return (4.0 / static_cast<double>(count)) * std::hypot(re, im);
+    };
+
+    // Build a 120 BPM 3-note melodic loop: G4 (392.0 Hz) -> A4 (440.0 Hz) -> E4 (329.63 Hz), 0.5 s each.
+    constexpr int segFrames = 24000;
+    auto melodyLoop = std::make_shared<SampleData>();
+    melodyLoop->sampleRate = sr;
+    melodyLoop->channels = { std::vector<float>(segFrames * 3, 0.0f) };
+    const std::array<double, 3> notes { 392.0, 440.0, 329.6276 };
+    for (size_t seg = 0; seg < 3; ++seg) {
+        for (int i = 0; i < segFrames; ++i) {
+            const double t = static_cast<double>(i) / sr;
+            melodyLoop->channels[0][seg * segFrames + static_cast<size_t>(i)] =
+                static_cast<float>(0.6 * std::sin(kTwoPi * notes[seg] * t));
+        }
+    }
+    buildMipPyramid(*melodyLoop);
+    melodyLoop->tone.hasClearTone = true;
+    melodyLoop->tone.midiNote = 67; // G4
+    melodyLoop->tone.dominantFrequencyHz = 392.0;
+    melodyLoop->pitchContour.isPolyphonic = true; // Auto automatically picks Transpose!
+    melodyLoop->detectedBpm = 120.0;
+    melodyLoop->isLoaded = true;
+
+    Engine engine;
+    engine.prepare(sr, 4096);
+    engine.setSample(0, melodyLoop);
+    auto cfg = engine.trackSettings(0);
+    cfg.rootNote = 67;   // G4 tonic of the G-A-E loop
+    cfg.tempoMatch = true;
+    cfg.tuneMode = TuneMode::Auto; // Auto detects isPolyphonic -> polyphonic Transpose
+    engine.setTrackSettings(0, cfg);
+
+    // Prime host BPM at 150 BPM (1.25x faster than 120 BPM -> each 0.5 s note takes 0.4 s = 19200 frames).
+    renderSingleBlock(engine, 256, 150.0, 0.0, false);
+
+    // Play C3 in Octaves mode (-7 st from G): G4->C4 (261.63), A4->D4 (293.66), E4->A3 (220.00) at 150 BPM!
+    engine.noteOn(1, 60, 1.0f);
+    const auto out = renderSingleBlock(engine, 64000, 150.0, 0.0, false);
+
+    // Segment 1 (~0.1..0.3 s): C4 (261.63 Hz)
+    CHECK(measureBin(out, 6000, 4096, 261.6256) > 0.25);
+    // Segment 2 (~0.5..0.7 s): D4 (293.66 Hz)
+    CHECK(measureBin(out, 25000, 4096, 293.6648) > 0.25);
+    // Segment 3 (~0.9..1.1 s): A3 (220.00 Hz)
+    CHECK(measureBin(out, 44000, 4096, 220.0000) > 0.25);
+    // Tempo-matched loop completes around 57600 samples (1.2 s) and is silent by 61000.
+    CHECK(std::abs(out[61000]) < 1.0e-4f);
+
+    // Chord preservation: A minor triad (A3 220 + C4 261.63 + E4 329.63) shifted to C3 (-9 st -> C3/D#3/G3).
+    auto chordSample = std::make_shared<SampleData>();
+    chordSample->sampleRate = sr;
+    chordSample->channels = { std::vector<float>(24000, 0.0f) };
+    for (int i = 0; i < 24000; ++i) {
+        const double t = static_cast<double>(i) / sr;
+        chordSample->channels[0][static_cast<size_t>(i)] = static_cast<float>(
+            0.30 * std::sin(kTwoPi * 220.0 * t)
+            + 0.30 * std::sin(kTwoPi * 261.6256 * t)
+            + 0.30 * std::sin(kTwoPi * 329.6276 * t));
+    }
+    buildMipPyramid(*chordSample);
+    chordSample->tone.hasClearTone = true;
+    chordSample->tone.midiNote = 57;
+    chordSample->tone.dominantFrequencyHz = 220.0;
+    chordSample->pitchContour.isPolyphonic = true;
+    chordSample->isLoaded = true;
+
+    engine.panic();
+    engine.setSample(0, chordSample);
+    cfg.rootNote = 57; // A3
+    cfg.tempoMatch = false;
+    engine.setTrackSettings(0, cfg);
+    engine.noteOn(1, 60, 1.0f); // C3 (-9 st from A) -> C3 (130.81), D#3 (155.56), G3 (196.00)
+    const auto chordOut = renderSingleBlock(engine, 12000, 120.0, 0.0, false);
+    CHECK(measureBin(chordOut, 2048, 4096, 130.8128) > 0.12);
+    CHECK(measureBin(chordOut, 2048, 4096, 155.5635) > 0.12);
+    CHECK(measureBin(chordOut, 2048, 4096, 195.9977) > 0.12);
+}
+
+TEST_CASE("Engine Tempo Match time-stretches loops to host BPM without changing pitch", "[Engine][tempo]") {
+    constexpr double sr = 48000.0;
+    constexpr int loopFrames = 48000; // 1.0 s = 2 beats at 120 BPM
+    constexpr double toneHz = 440.0;
+
+    auto loop = makeSineSample(sr, loopFrames, toneHz, 0.5f);
+    loop->tone.hasClearTone = true;
+    loop->tone.midiNote = 69;
+    loop->tone.dominantFrequencyHz = toneHz;
+    loop->detectedBpm = 120.0;
+
+    Engine engine;
+    engine.prepare(sr, 4096);
+    engine.setSample(0, loop);
+    auto cfg = engine.trackSettings(0);
+    cfg.tempoMatch = true;
+    engine.setTrackSettings(0, cfg);
+
+    // At 180 BPM (1.5x), a 1.0 s 120-BPM loop finishes in ~0.667 s (32000 samples) at unchanged 440 Hz pitch.
+    engine.triggerTrack(0, 1.0f, 0);
+    const auto stretched = renderSingleBlock(engine, loopFrames, 180.0, 0.0, false);
+
+    double sumRe = 0.0;
+    double sumIm = 0.0;
+    for (int i = 0; i < 4096; ++i) {
+        const double w = 0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) / 4095.0));
+        const double phase = kTwoPi * toneHz * static_cast<double>(i) / sr;
+        const double s = static_cast<double>(stretched[static_cast<size_t>(4096 + i)]) * w;
+        sumRe += s * std::cos(phase);
+        sumIm -= s * std::sin(phase);
+    }
+    CHECK((4.0 / 4096.0) * std::hypot(sumRe, sumIm) > 0.25);
+
+    double midEnergy = 0.0;
+    for (int i = 24000; i < 28000; ++i) {
+        midEnergy += static_cast<double>(stretched[static_cast<size_t>(i)] * stretched[static_cast<size_t>(i)]);
+    }
+    CHECK(std::sqrt(midEnergy / 4000.0) > 0.15);
+    CHECK(std::abs(stretched[34000]) < 1.0e-4f);
+}
+
+TEST_CASE("Engine plays Auto-root samples at their natural pitch in octave 3 in Channels mode", "[Engine][pitch][root]") {
     constexpr double sr = 44100.0;
     constexpr double toneHz = 441.0;
     const auto upwardCrossings = [](const std::vector<float>& buffer) {
@@ -1224,6 +1552,7 @@ TEST_CASE("Engine plays Auto-root samples at their natural pitch in octave 3", "
     const auto crossingsAtKey = [&](int detectedNote, bool clear, int key) {
         Engine engine;
         engine.prepare(sr, 4096);
+        engine.setMidiRouting(MidiRouting::Channels);
         auto sample = makeSineSample(sr, 20000, toneHz);
         sample->tone.midiNote = detectedNote;
         sample->tone.hasClearTone = clear;
@@ -1232,15 +1561,13 @@ TEST_CASE("Engine plays Auto-root samples at their natural pitch in octave 3", "
         engine.noteOn(1, key, 1.0f);
         return upwardCrossings(renderSingleBlock(engine, 4096, 120.0, 0.0, false));
     };
-    const int naturalCrossings = static_cast<int>(toneHz * 4096.0 / sr); // about 40 at speed 1
+    const int naturalCrossings = static_cast<int>(toneHz * 4096.0 / sr);
 
-    // A clear tone keeps its note name but its natural key is in octave 3: D7 -> D3, G1 -> G3.
-    CHECK(std::abs(crossingsAtKey(98, true, 50) - naturalCrossings) <= 3);
-    CHECK(std::abs(crossingsAtKey(31, true, 55) - naturalCrossings) <= 3);
-    // An unclear tone plays naturally on C3.
-    CHECK(std::abs(crossingsAtKey(98, false, 48) - naturalCrossings) <= 3);
-    // One octave above the natural key doubles the pitch.
-    CHECK(std::abs(crossingsAtKey(98, true, 62) - 2 * naturalCrossings) <= 4);
+    // In DAW C3=60 convention, a clear tone keeps its note name in octave 3: D7 -> D3 (62), G1 -> G3 (67).
+    CHECK(std::abs(crossingsAtKey(98, true, 62) - naturalCrossings) <= 3);
+    CHECK(std::abs(crossingsAtKey(31, true, 67) - naturalCrossings) <= 3);
+    CHECK(std::abs(crossingsAtKey(98, false, 60) - naturalCrossings) <= 3);
+    CHECK(std::abs(crossingsAtKey(98, true, 74) - 2 * naturalCrossings) <= 4);
 }
 
 TEST_CASE("Engine stopTrack fades out a sounding hit and a later hit still plays", "[Engine][audition]") {

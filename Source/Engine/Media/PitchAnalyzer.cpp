@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <numbers>
 #include <numeric>
@@ -646,6 +648,473 @@ ToneAnalysis analyzeTone(const float* mono, int64_t numFrames, double sampleRate
     }
 
     return result;
+}
+
+PitchContour analyzePitchContour(const float* mono, int64_t numFrames,
+                                 double sampleRate, const ToneAnalysis& tone) {
+    PitchContour contour {};
+    if (mono == nullptr || numFrames < 128 || sampleRate <= 1000.0 || !std::isfinite(sampleRate)) {
+        return contour;
+    }
+
+    if (tone.hasClearTone && tone.dominantFrequencyHz > 10.0 && std::isfinite(tone.dominantFrequencyHz)) {
+        contour.baseFrequencyHz = tone.dominantFrequencyHz;
+    }
+
+    float peak = 0.0f;
+    for (int64_t i = 0; i < numFrames; ++i) {
+        const float raw = mono[i];
+        if (std::isfinite(raw)) {
+            peak = std::max(peak, std::abs(raw));
+        }
+    }
+    if (peak < 1e-7f) {
+        return contour;
+    }
+
+    // Locate sample onset and measure whether the start has a percussive transient spike so steady
+    // tones lock immediately while drums keep their crisp initial click.
+    int64_t onsetIdx = 0;
+    const float onsetThreshold = 0.05f * peak;
+    for (int64_t i = 0; i < numFrames; ++i) {
+        if (std::isfinite(mono[i]) && std::abs(mono[i]) >= onsetThreshold) {
+            onsetIdx = i;
+            break;
+        }
+    }
+
+    const int64_t earlyLen = std::clamp<int64_t>(static_cast<int64_t>(std::round(0.005 * sampleRate)), 16, numFrames);
+    const int64_t earlyEnd = std::min(numFrames, onsetIdx + earlyLen);
+    const int64_t bodyEnd = std::min(numFrames, earlyEnd + static_cast<int64_t>(std::round(0.035 * sampleRate)));
+    double earlySq = 0.0;
+    for (int64_t i = onsetIdx; i < earlyEnd; ++i) {
+        const double s = std::isfinite(mono[i]) ? static_cast<double>(mono[i]) : 0.0;
+        earlySq += s * s;
+    }
+    double bodySq = 0.0;
+    for (int64_t i = earlyEnd; i < bodyEnd; ++i) {
+        const double s = std::isfinite(mono[i]) ? static_cast<double>(mono[i]) : 0.0;
+        bodySq += s * s;
+    }
+    const double earlyRms = std::sqrt(earlySq / static_cast<double>(std::max<int64_t>(1, earlyEnd - onsetIdx)));
+    const double bodyRms = std::sqrt(bodySq / static_cast<double>(std::max<int64_t>(1, bodyEnd - earlyEnd)));
+    const bool hasPercussiveAttack = !tone.hasClearTone || (bodyEnd > earlyEnd && earlyRms > 1.35 * bodyRms);
+    if (hasPercussiveAttack) {
+        const int64_t transientLen = static_cast<int64_t>(std::round(0.004 * sampleRate));
+        contour.transientEndFrame = static_cast<int>(std::min<int64_t>(onsetIdx + transientLen, numFrames / 3));
+    }
+
+    // Cap contour resolution to at most 128 hops so sample load stays under ~2 ms even on long files.
+    constexpr int kMaxContourHops = 128;
+    const int baseHop = std::clamp(static_cast<int>(std::round(sampleRate * 0.008)), 128, 512);
+    const int scaledHop = static_cast<int>(std::max<int64_t>(baseHop, (numFrames + kMaxContourHops - 1) / kMaxContourHops));
+    contour.hopSamples = std::max(64, scaledHop);
+
+    const size_t rawWindow = std::bit_ceil(static_cast<size_t>(sampleRate * 0.032));
+    const int windowSize = static_cast<int>(std::min<int64_t>(numFrames, std::clamp<int>(static_cast<int>(rawWindow), 512, 2048)));
+    const int hopCount = static_cast<int>((numFrames + contour.hopSamples - 1) / contour.hopSamples);
+
+    contour.frameHz.assign(static_cast<size_t>(hopCount), 0.0f);
+    contour.frameClarity.assign(static_cast<size_t>(hopCount), 0.0f);
+
+    if (windowSize < 64) {
+        return contour;
+    }
+
+    const int64_t maxStart = std::max<int64_t>(0, numFrames - windowSize);
+    for (int h = 0; h < hopCount; ++h) {
+        const int64_t center = static_cast<int64_t>(h) * static_cast<int64_t>(contour.hopSamples);
+        const int64_t start = std::clamp<int64_t>(center - windowSize / 2, 0, maxStart);
+        const FrameEstimate est = analyzeFrame(mono, start, windowSize, sampleRate, true);
+        contour.frameClarity[static_cast<size_t>(h)] = static_cast<float>(std::clamp(est.clarity, 0.0, 1.0));
+        if (est.clarity >= 0.38 && est.frequencyHz >= kMinPitchHz && est.frequencyHz <= kMaxPitchHz) {
+            contour.frameHz[static_cast<size_t>(h)] = static_cast<float>(est.frequencyHz);
+        }
+    }
+
+    // Reject isolated single-hop octave/harmonic spikes when both immediate neighbors agree.
+    if (hopCount >= 3) {
+        std::vector<float> smoothed = contour.frameHz;
+        for (int h = 1; h < hopCount - 1; ++h) {
+            const float prev = contour.frameHz[static_cast<size_t>(h - 1)];
+            const float curr = contour.frameHz[static_cast<size_t>(h)];
+            const float next = contour.frameHz[static_cast<size_t>(h + 1)];
+            if (prev <= 10.0f || curr <= 10.0f || next <= 10.0f) {
+                continue;
+            }
+            const double neighborSpan = 12.0 * std::abs(std::log2(static_cast<double>(prev) / static_cast<double>(next)));
+            const double avgNeighbor = 0.5 * (static_cast<double>(prev) + static_cast<double>(next));
+            const double currJump = 12.0 * std::abs(std::log2(static_cast<double>(curr) / avgNeighbor));
+            if (neighborSpan <= 2.0 && currJump > 4.5) {
+                smoothed[static_cast<size_t>(h)] = static_cast<float>(avgNeighbor);
+            }
+        }
+        contour.frameHz = std::move(smoothed);
+    }
+
+    // Measure spectral harmonicity (fraction of body energy already sitting on k * f0 harmonics)
+    // and body pitch drift so already-in-tune tones can play transparently unaltered.
+    if (tone.hasClearTone && contour.baseFrequencyHz > 10.0) {
+        const double f0 = contour.baseFrequencyHz;
+        const int64_t bodyStart = std::clamp<int64_t>(
+            std::max<int64_t>(onsetIdx, contour.transientEndFrame), 0, numFrames - 1);
+        const int64_t bodyAvail = numFrames - bodyStart;
+        const int specLen = static_cast<int>(std::min<int64_t>(bodyAvail, 4096));
+        if (specLen >= 256) {
+            const size_t fftSize = std::bit_ceil(static_cast<size_t>(specLen));
+            std::vector<double> re(fftSize, 0.0);
+            std::vector<double> im(fftSize, 0.0);
+            const double invDenom = 1.0 / static_cast<double>(std::max(1, specLen - 1));
+            for (int i = 0; i < specLen; ++i) {
+                const double win = 0.5 * (1.0 - std::cos(kTwoPi * static_cast<double>(i) * invDenom));
+                const float raw = mono[bodyStart + i];
+                re[static_cast<size_t>(i)] = (std::isfinite(raw) ? static_cast<double>(raw) : 0.0) * win;
+            }
+            fftInPlace(re, im, false);
+
+            const double binHz = sampleRate / static_cast<double>(fftSize);
+            const size_t halfFft = fftSize / 2;
+            const double loHz = std::max(20.0, 0.5 * f0);
+            const double hiHz = std::min({ 8000.0, 10.0 * f0, 0.45 * sampleRate });
+            const size_t minBin = std::max<size_t>(1, static_cast<size_t>(std::floor(loHz / binHz)));
+            const size_t maxBin = std::min<size_t>(halfFft - 1, static_cast<size_t>(std::ceil(hiHz / binHz)));
+
+            double totalPower = 0.0;
+            double harmonicPower = 0.0;
+            for (size_t bin = minBin; bin <= maxBin; ++bin) {
+                const double freq = static_cast<double>(bin) * binHz;
+                const double power = re[bin] * re[bin] + im[bin] * im[bin];
+                totalPower += power;
+                const double nearestK = std::max(1.0, std::round(freq / f0));
+                const double harmHz = nearestK * f0;
+                const double tolHz = std::max(binHz * 1.35, harmHz * 0.025);
+                if (std::abs(freq - harmHz) <= tolHz) {
+                    harmonicPower += power;
+                }
+            }
+            if (totalPower > 1.0e-12) {
+                contour.harmonicity = static_cast<float>(std::clamp(harmonicPower / totalPower, 0.0, 1.0));
+            }
+
+            // Detect simultaneous chord notes: strong narrowband spectral peaks in [80, 2500] Hz
+            // that do not lie on any integer harmonic k * f0 (or subharmonic f0 / 2).
+            const size_t chordMinBin = std::max<size_t>(2, static_cast<size_t>(std::floor(80.0 / binHz)));
+            const size_t chordMaxBin = std::min<size_t>(halfFft - 3, static_cast<size_t>(std::ceil(2500.0 / binHz)));
+            double maxBinPower = 0.0;
+            for (size_t bin = chordMinBin; bin <= chordMaxBin; ++bin) {
+                maxBinPower = std::max(maxBinPower, re[bin] * re[bin] + im[bin] * im[bin]);
+            }
+            int nonHarmonicPeaks = 0;
+            if (maxBinPower > 1.0e-12 && chordMaxBin > chordMinBin + 8) {
+                for (size_t bin = chordMinBin + 2; bin + 2 <= chordMaxBin; ++bin) {
+                    const double p = re[bin] * re[bin] + im[bin] * im[bin];
+                    if (p < 0.05 * maxBinPower) {
+                        continue;
+                    }
+                    const double pL = re[bin - 1] * re[bin - 1] + im[bin - 1] * im[bin - 1];
+                    const double pR = re[bin + 1] * re[bin + 1] + im[bin + 1] * im[bin + 1];
+                    if (p <= pL || p < pR) {
+                        continue;
+                    }
+                    // Narrowband peak check: must stand well above surrounding noise floor.
+                    double sideAvg = 0.0;
+                    int sideCount = 0;
+                    for (int off : { -5, -4, 4, 5 }) {
+                        const int idx = static_cast<int>(bin) + off;
+                        if (idx >= 1 && idx < static_cast<int>(halfFft)) {
+                            const size_t sb = static_cast<size_t>(idx);
+                            sideAvg += re[sb] * re[sb] + im[sb] * im[sb];
+                            ++sideCount;
+                        }
+                    }
+                    if (sideCount > 0 && p < 10.0 * (sideAvg / static_cast<double>(sideCount))) {
+                        continue;
+                    }
+                    const double freq = static_cast<double>(bin) * binHz;
+                    const double nearestK = std::max(1.0, std::round(freq / f0));
+                    const double harmHz = nearestK * f0;
+                    const double tolHz = std::max(binHz * 1.6, harmHz * 0.032);
+                    const bool onSubHarm = std::abs(freq - 0.5 * f0) <= std::max(binHz * 1.6, 0.5 * f0 * 0.032);
+                    if (std::abs(freq - harmHz) > tolHz && !onSubHarm) {
+                        ++nonHarmonicPeaks;
+                    }
+                }
+            }
+            if (nonHarmonicPeaks >= 2) {
+                contour.isPolyphonic = true;
+            }
+        }
+
+        double driftSqSum = 0.0;
+        int driftCount = 0;
+        std::array<int, 12> pitchClassCounts {};
+        const int64_t melodyStartFrame = std::max<int64_t>(
+            contour.transientEndFrame, static_cast<int64_t>(std::round(0.045 * sampleRate)));
+        for (int h = 0; h < hopCount; ++h) {
+            const int64_t framePos = static_cast<int64_t>(h) * static_cast<int64_t>(contour.hopSamples);
+            if (framePos < contour.transientEndFrame) {
+                continue;
+            }
+            const float hz = contour.frameHz[static_cast<size_t>(h)];
+            const float clarity = contour.frameClarity[static_cast<size_t>(h)];
+            if (hz <= 10.0f || clarity < 0.45f) {
+                continue;
+            }
+            const double cents = 1200.0 * std::log2(static_cast<double>(hz) / f0);
+            if (std::abs(cents) <= 400.0) {
+                driftSqSum += cents * cents;
+                ++driftCount;
+            }
+            if (framePos >= melodyStartFrame && clarity >= 0.50f) {
+                const int midi = static_cast<int>(std::llround(69.0 + 12.0 * std::log2(static_cast<double>(hz) / 440.0)));
+                const int pc = ((midi % 12) + 12) % 12;
+                ++pitchClassCounts[static_cast<size_t>(pc)];
+            }
+        }
+        if (driftCount >= 2) {
+            contour.pitchDriftCents = static_cast<float>(std::sqrt(driftSqSum / static_cast<double>(driftCount)));
+        }
+
+        // Detect multi-note melodic loops: at least two distinct sustained pitch classes separated
+        // by 2..10 semitones (not merely +/-1 st vibrato around one note).
+        const int minNoteHops = std::max(2, static_cast<int>(std::round(0.045 * sampleRate / contour.hopSamples)));
+        std::vector<int> sustainedPcs;
+        for (int pc = 0; pc < 12; ++pc) {
+            if (pitchClassCounts[static_cast<size_t>(pc)] >= minNoteHops) {
+                sustainedPcs.push_back(pc);
+            }
+        }
+        for (size_t a = 0; a < sustainedPcs.size() && !contour.isPolyphonic; ++a) {
+            for (size_t b = a + 1; b < sustainedPcs.size(); ++b) {
+                const int diff = std::abs(sustainedPcs[b] - sustainedPcs[a]);
+                const int circularDist = std::min(diff, 12 - diff);
+                if (circularDist >= 2) {
+                    contour.isPolyphonic = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Detect internal onset transients across the sample so loop time-stretching locks cleanly
+    // onto drum hits without double-hit flamming.
+    const int onsetHop = std::max(64, static_cast<int>(std::round(sampleRate * 0.004)));
+    const int onsetFrames = static_cast<int>(numFrames / onsetHop);
+    if (onsetFrames >= 8) {
+        const double floorRms = 0.04 * static_cast<double>(peak);
+        const int minGapFrames = std::max(2, static_cast<int>(std::round(0.035 * sampleRate / onsetHop)));
+        constexpr size_t kMaxTransients = 512;
+        double slowRms = 0.0;
+        double prevRms = 0.0;
+        int lastTransientBin = -minGapFrames;
+        for (int f = 0; f < onsetFrames && contour.transientFrames.size() < kMaxTransients; ++f) {
+            const int64_t base = static_cast<int64_t>(f) * onsetHop;
+            double sq = 0.0;
+            for (int i = 0; i < onsetHop; ++i) {
+                const float raw = mono[base + i];
+                const double s = std::isfinite(raw) ? static_cast<double>(raw) : 0.0;
+                sq += s * s;
+            }
+            const double rms = std::sqrt(sq / static_cast<double>(onsetHop));
+            const bool isRise = rms >= floorRms && rms > std::max(slowRms * 2.1, prevRms * 1.45);
+            if (isRise && (f - lastTransientBin) >= minGapFrames) {
+                contour.transientFrames.push_back(base);
+                lastTransientBin = f;
+            }
+            slowRms = 0.80 * slowRms + 0.20 * rms;
+            prevRms = rms;
+        }
+    }
+
+    return contour;
+}
+
+double estimateLoopBpm(const std::string& nameOrPath,
+                       const float* mono,
+                       int64_t numFrames,
+                       double sampleRate,
+                       double embeddedBpm) {
+    // 1. Parse explicit BPM tags from the filename or sample name (e.g. "128bpm", "124_BPM", "bpm135").
+    if (!nameOrPath.empty()) {
+        const auto slashPos = nameOrPath.find_last_of("/\\");
+        std::string lower = (slashPos != std::string::npos) ? nameOrPath.substr(slashPos + 1) : nameOrPath;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+
+        const auto parseCandidate = [](const std::string& text) -> double {
+            if (text.empty()) {
+                return 0.0;
+            }
+            char* endPtr = nullptr;
+            const double val = std::strtod(text.c_str(), &endPtr);
+            if (endPtr == text.c_str() || !std::isfinite(val)) {
+                return 0.0;
+            }
+            if (val >= 40.0 && val <= 240.0) {
+                return val;
+            }
+            return 0.0;
+        };
+
+        size_t pos = 0;
+        while ((pos = lower.find("bpm", pos)) != std::string::npos) {
+            const bool wordStart = (pos == 0) || !std::isalpha(static_cast<unsigned char>(lower[pos - 1]));
+            const bool wordEnd = (pos + 3 >= lower.size())
+                || !std::isalpha(static_cast<unsigned char>(lower[pos + 3]));
+            if (wordStart && wordEnd) {
+                size_t before = pos;
+                while (before > 0 && (lower[before - 1] == ' ' || lower[before - 1] == '_' || lower[before - 1] == '-')) {
+                    --before;
+                }
+                size_t numStart = before;
+                bool sawDot = false;
+                while (numStart > 0) {
+                    const unsigned char c = static_cast<unsigned char>(lower[numStart - 1]);
+                    if (std::isdigit(c)) {
+                        --numStart;
+                        continue;
+                    }
+                    if (c == '.' && !sawDot && numStart < before) {
+                        sawDot = true;
+                        --numStart;
+                        continue;
+                    }
+                    break;
+                }
+                if (numStart < before) {
+                    const double val = parseCandidate(lower.substr(numStart, before - numStart));
+                    if (val > 0.0) {
+                        return val;
+                    }
+                }
+
+                size_t after = pos + 3;
+                while (after < lower.size() && (lower[after] == ' ' || lower[after] == '_' || lower[after] == '-')) {
+                    ++after;
+                }
+                size_t numEnd = after;
+                sawDot = false;
+                while (numEnd < lower.size()) {
+                    const unsigned char c = static_cast<unsigned char>(lower[numEnd]);
+                    if (std::isdigit(c)) {
+                        ++numEnd;
+                        continue;
+                    }
+                    if (c == '.' && !sawDot && numEnd > after) {
+                        sawDot = true;
+                        ++numEnd;
+                        continue;
+                    }
+                    break;
+                }
+                if (numEnd > after) {
+                    const double val = parseCandidate(lower.substr(after, numEnd - after));
+                    if (val > 0.0) {
+                        return val;
+                    }
+                }
+            }
+            pos += 3;
+        }
+    }
+
+    // 2. Use embedded WAV acid chunk tempo when present.
+    if (std::isfinite(embeddedBpm) && embeddedBpm >= 40.0 && embeddedBpm <= 240.0) {
+        return embeddedBpm;
+    }
+
+    // 3. Infer exact bar-aligned BPM from duration (power-of-two beat count landing in [85, 170) BPM),
+    // disambiguating half-time / double-time via onset-envelope autocorrelation.
+    if (numFrames <= 0 || sampleRate <= 1000.0 || !std::isfinite(sampleRate)) {
+        return 120.0;
+    }
+    const double durationSec = static_cast<double>(numFrames) / sampleRate;
+    if (durationSec < 0.05) {
+        return 120.0;
+    }
+
+    double beats = 1.0;
+    while ((60.0 * beats / durationSec) < 85.0 && beats < 256.0) {
+        beats *= 2.0;
+    }
+    while ((60.0 * beats / durationSec) >= 170.0 && beats > 0.25) {
+        beats *= 0.5;
+    }
+    double bestBpm = 60.0 * beats / durationSec;
+
+    if (mono != nullptr && durationSec >= 1.2) {
+        const int envHop = std::max(64, static_cast<int>(std::round(sampleRate * 0.01)));
+        const int envCount = static_cast<int>(numFrames / envHop);
+        if (envCount >= 64) {
+            std::vector<double> onset(static_cast<size_t>(envCount), 0.0);
+            double prevEnergy = 0.0;
+            for (int f = 0; f < envCount; ++f) {
+                double energy = 0.0;
+                const int64_t base = static_cast<int64_t>(f) * envHop;
+                for (int i = 0; i < envHop; ++i) {
+                    const double s = static_cast<double>(mono[base + i]);
+                    energy += s * s;
+                }
+                const double rms = std::sqrt(energy / static_cast<double>(envHop));
+                onset[static_cast<size_t>(f)] = std::max(0.0, rms - prevEnergy);
+                prevEnergy = rms;
+            }
+
+            const double envRate = sampleRate / static_cast<double>(envHop);
+            const auto corrAtBpm = [&](double candidateBpm) -> double {
+                const int lag = static_cast<int>(std::round((60.0 / candidateBpm) * envRate));
+                if (lag < 4 || lag >= envCount - 8) {
+                    return 0.0;
+                }
+                double dot = 0.0;
+                double norm = 0.0;
+                const int span = envCount - lag;
+                for (int i = 0; i < span; ++i) {
+                    const double a = onset[static_cast<size_t>(i)];
+                    const double b = onset[static_cast<size_t>(i + lag)];
+                    dot += a * b;
+                    norm += a * a + b * b;
+                }
+                return (norm > 1.0e-12) ? (2.0 * dot / norm) : 0.0;
+            };
+
+            const double baseScore = corrAtBpm(bestBpm);
+            const double halfBpm = bestBpm * 0.5;
+            const double doubleBpm = bestBpm * 2.0;
+            const double halfScore = (halfBpm >= 60.0) ? corrAtBpm(halfBpm) : 0.0;
+            const double doubleScore = (doubleBpm <= 190.0) ? corrAtBpm(doubleBpm) : 0.0;
+            const double threshold = std::max(0.25, baseScore * 1.35);
+            if (halfScore > threshold && halfScore >= doubleScore) {
+                bestBpm = halfBpm;
+            }
+            if (doubleScore > threshold && doubleScore > halfScore) {
+                bestBpm = doubleBpm;
+            }
+
+            // If the bar-length estimate disagrees with the loop's actual beat periodicity
+            // (for example, a loop exported with a reverb/delay tail), recover BPM from the
+            // strongest periodic onset autocorrelation peak in [75, 170] BPM.
+            const double chosenScore = corrAtBpm(bestBpm);
+            if (chosenScore < 0.18) {
+                double peakScore = 0.0;
+                double peakBpm = bestBpm;
+                for (int candBpm = 75; candBpm <= 170; ++candBpm) {
+                    const double b = static_cast<double>(candBpm);
+                    const double score = 0.70 * corrAtBpm(b) + 0.30 * corrAtBpm(b * 0.5);
+                    if (score > peakScore) {
+                        peakScore = score;
+                        peakBpm = b;
+                    }
+                }
+                if (peakScore >= 0.36 && peakScore > chosenScore * 1.8) {
+                    bestBpm = peakBpm;
+                }
+            }
+        }
+    }
+
+    return std::clamp(bestBpm, 40.0, 240.0);
 }
 
 } // namespace openfruit::engine

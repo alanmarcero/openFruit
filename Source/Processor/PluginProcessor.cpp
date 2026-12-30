@@ -112,6 +112,7 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
     accentEvery_ = raw(params::kAccentEvery);
     humanize_ = raw(params::kHumanize);
     songMode_ = raw(params::kSongMode);
+    midiRouting_ = raw(params::kMidiRouting);
 
     for (int s = 0; s < openfruit::engine::kNumSections; ++s) {
         sectionParameters_[static_cast<size_t>(s)] = {
@@ -141,7 +142,9 @@ OpenFruitAudioProcessor::OpenFruitAudioProcessor()
             raw(params::trackId(params::TrackParam::Release, i)),
             raw(params::trackId(params::TrackParam::TargetKey, i)),
             raw(params::trackId(params::TrackParam::RootNote, i)),
-            raw(params::trackId(params::TrackParam::Mode, i))
+            raw(params::trackId(params::TrackParam::Mode, i)),
+            raw(params::trackId(params::TrackParam::TempoMatch, i)),
+            raw(params::trackId(params::TrackParam::TuneMode, i))
         };
     }
 
@@ -309,7 +312,8 @@ void OpenFruitAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
 
     options.context = this;
     options.isCcMapped = [](void* ctx, int cc) -> bool {
-        return static_cast<OpenFruitAudioProcessor*>(ctx)->midiCc_.hasMapping(cc);
+        auto& midiCc = static_cast<OpenFruitAudioProcessor*>(ctx)->midiCc_;
+        return midiCc.hasMapping(cc) || (cc < 120 && midiCc.isLearning());
     };
     options.onCc = [](void* ctx, int cc, int val) {
         auto& processor = *static_cast<OpenFruitAudioProcessor*>(ctx);
@@ -1009,6 +1013,7 @@ void OpenFruitAudioProcessor::mutateCurrentPatch(float amount) {
         return id == params::kPage
             || id == params::kTheme
             || id == params::kTrackCount
+            || id == params::kMidiRouting
             || id == params::kSongMode
             || id == params::kMasterVol
             || id == params::kOutputDb
@@ -1018,7 +1023,9 @@ void OpenFruitAudioProcessor::mutateCurrentPatch(float amount) {
             || id.startsWith("track_timing_")
             || id.startsWith("track_key_")
             || id.startsWith("track_root_")
-            || id.startsWith("track_mode_");
+            || id.startsWith("track_mode_")
+            || id.startsWith("track_tempo_match_")
+            || id.startsWith("track_tune_mode_");
     };
 
     std::vector<std::pair<juce::RangedAudioParameter*, float>> beforeValues;
@@ -1233,6 +1240,7 @@ void OpenFruitAudioProcessor::syncParametersToEngine() {
         std::clamp(juce::roundToInt(value(page_)), 0, engine::kNumPages - 1)));
     const int countIndex = std::clamp(juce::roundToInt(value(trackCount_)), 0, 3);
     engine_.setTrackCount(engine::kTrackCountChoices[static_cast<size_t>(countIndex)]);
+    engine_.setMidiRouting(value(midiRouting_) > 0.5f ? engine::MidiRouting::Channels : engine::MidiRouting::Octaves);
     engine_.setMasterVolume(value(masterVolume_));
     engine_.setOutputDb(value(outputDb_));
     engine_.setGroove({
@@ -1274,6 +1282,9 @@ void OpenFruitAudioProcessor::syncParametersToEngine() {
         settings.targetKey = std::clamp(juce::roundToInt(value(p.targetKey)) - 1, -1, 11);
         settings.rootNote = std::clamp(juce::roundToInt(value(p.rootNote)), -1, 127);
         settings.mode = value(p.mode) > 0.5f ? engine::TrackMode::MidiInput : engine::TrackMode::Sequence;
+        settings.tempoMatch = value(p.tempoMatch) > 0.5f;
+        settings.tuneMode = static_cast<engine::TuneMode>(
+            std::clamp(juce::roundToInt(value(p.tuneMode)), 0, 2));
         engine_.setTrackSettings(i, settings);
     }
 }
