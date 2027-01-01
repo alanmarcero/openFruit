@@ -39,7 +39,7 @@ jobs:
           ref: ${{ inputs.release_tag || github.ref }}
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 
       - name: Build
         run: cmake --build build --config Release --parallel 3
@@ -53,6 +53,15 @@ jobs:
           codesign --force --deep --sign - "$ARTEFACTS/AU/openFruit.component"
           if [ -d "$ARTEFACTS/CLAP/openFruit.clap" ]; then codesign --force --deep --sign - "$ARTEFACTS/CLAP/openFruit.clap"; fi
           codesign --force --deep --sign - "$ARTEFACTS/Standalone/openFruit.app"
+          for bin in \
+            "$ARTEFACTS/VST3/openFruit.vst3/Contents/MacOS/openFruit" \
+            "$ARTEFACTS/AU/openFruit.component/Contents/MacOS/openFruit" \
+            "$ARTEFACTS/Standalone/openFruit.app/Contents/MacOS/openFruit"; do
+            [ "$(vtool -show-build "$bin" | grep -c 'minos 11.0')" -eq 2 ]
+          done
+          if [ -f "$ARTEFACTS/CLAP/openFruit.clap/Contents/MacOS/openFruit" ]; then
+            [ "$(vtool -show-build "$ARTEFACTS/CLAP/openFruit.clap/Contents/MacOS/openFruit" | grep -c 'minos 11.0')" -eq 2 ]
+          fi
 
       - name: Validate with pluginval
         run: |

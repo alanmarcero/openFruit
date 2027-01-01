@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <concepts>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <xlocale.h>
 #endif
 #include <fstream>
+#include <limits>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
@@ -41,6 +43,13 @@ bool parseNumber(std::string_view text, Number& out) noexcept {
     return ec == std::errc{} && ptr == end;
 }
 
+#if defined(__APPLE__)
+locale_t cNumericLocale() noexcept {
+    static const locale_t locale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    return locale;
+}
+#endif
+
 template <std::floating_point Number>
 bool parseNumber(std::string_view text, Number& out) noexcept {
     if (text.empty()) {
@@ -54,10 +63,9 @@ bool parseNumber(std::string_view text, Number& out) noexcept {
     }
     std::array<char, 64> buf {};
     std::memcpy(buf.data(), text.data(), text.size());
-    static const locale_t cLocale = newlocale(LC_NUMERIC_MASK, "C", nullptr);
     char* endPtr = nullptr;
     errno = 0;
-    const double parsed = strtod_l(buf.data(), &endPtr, cLocale);
+    const double parsed = strtod_l(buf.data(), &endPtr, cNumericLocale());
     if (errno == ERANGE || endPtr != buf.data() + text.size()) {
         return false;
     }
@@ -77,21 +85,41 @@ bool parseNumber(std::string_view text, Number& out) noexcept {
 #endif
 }
 
-template <typename Number>
+template <std::integral Number>
 void appendNumber(std::string& out, Number value) {
-    Number finiteValue = value;
-    if constexpr (std::is_floating_point_v<Number>) {
-        if (!std::isfinite(finiteValue)) {
-            finiteValue = Number { 0 };
-        }
-    }
     std::array<char, 64> buffer {};
+    const auto [ptr, ec] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+    if (ec != std::errc{}) {
+        out += '0';
+        return;
+    }
+    out.append(buffer.data(), ptr);
+}
+
+template <std::floating_point Number>
+void appendNumber(std::string& out, Number value) {
+    const Number finiteValue = std::isfinite(value) ? value : Number { 0 };
+    std::array<char, 64> buffer {};
+#if defined(__APPLE__)
+    const int written = snprintf_l(buffer.data(),
+                                   buffer.size(),
+                                   cNumericLocale(),
+                                   "%.*g",
+                                   std::numeric_limits<Number>::max_digits10,
+                                   static_cast<double>(finiteValue));
+    if (written <= 0 || static_cast<size_t>(written) >= buffer.size()) {
+        out += '0';
+        return;
+    }
+    out.append(buffer.data(), static_cast<size_t>(written));
+#else
     const auto [ptr, ec] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), finiteValue);
     if (ec != std::errc{}) {
         out += '0';
         return;
     }
     out.append(buffer.data(), ptr);
+#endif
 }
 
 bool readTsvEntries(const std::filesystem::path& file,

@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.4.2
+
+- Replaced floating-point `std::to_chars` serialization in `ToneCache` on Apple `libc++` with C-locale `snprintf_l` formatting and lowered the macOS Universal deployment target from `13.3` to `11.0` (Big Sur and later).
+
 ## v2.4.1
 
 - Added per-track `Loop` mode (`Loop` toggle in the Track inspector, `track_loop_<n>` parameters) for seamless continuous repeat of loops while MIDI notes are held, with edge-clamped sinc boundary handling, zero-drift leaky discontinuity cancellation at non-zero loop seams, and clickless release on note-off or DAW stop.

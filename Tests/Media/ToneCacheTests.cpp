@@ -71,6 +71,10 @@ TEST_CASE("ToneCache serializes to TSV v2 and reloads", "[ToneCache]") {
 
     const auto loaded = reader.get("/samples/bass.wav", stamp);
     REQUIRE(loaded.has_value());
+    REQUIRE(loaded->dominantFrequencyHz == 130.8);
+    REQUIRE(loaded->durationSeconds == 0.5);
+    REQUIRE(loaded->peakAmplitude == 0.95f);
+    REQUIRE(loaded->rmsAmplitude == 0.65f);
     REQUIRE(loaded->noteName == "C3");
     REQUIRE(loaded->midiNote == 48);
     REQUIRE(loaded->hasClearTone);
